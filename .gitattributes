@@ -1,0 +1,41 @@
+# Git 行尾与二进制处理（Unity 项目）
+
+# 默认自动识别文本文件，仓库内统一使用 LF
+* text=auto eol=lf
+
+# Unity 文本类资产（可在 Git 中查看差异、合并）
+*.cs        text diff=csharp
+*.meta      text
+*.unity     text
+*.prefab    text
+*.asset     text
+*.mat       text
+*.anim      text
+*.controller text
+*.shader    text
+*.cginc     text
+*.hlsl      text
+*.json      text
+*.asmdef    text
+*.asmref    text
+*.txt       text
+*.md        text
+
+# 二进制资产（不做行尾转换、不可文本合并）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.tga   binary
+*.psd   binary
+*.gif   binary
+*.bmp  binary
+*.mp3   binary
+*.wav   binary
+*.ogg   binary
+*.fbx   binary
+*.obj   binary
+*.blend binary
+*.pdf   binary
+*.zip   binary
+*.ttf   binary
+*.otf   binary
