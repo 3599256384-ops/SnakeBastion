@@ -1,40 +1,18 @@
 using UnityEngine;
 
 /// <summary>
-/// GridManager£º¹ÜÀí 12¡Á12 Âß¼­Íø¸ñ¡£
-/// Ö°Ôğ£ºÉú³É¸ñ×ÓµÄ 3D ±íÏÖ£»Íø¸ñ×ø±êÓëÊÀ½ç×ø±ê»¥Ïà×ª»»¡£
+/// GridManagerï¼šçº¯é€»è¾‘ç½‘æ ¼ï¼ˆä¸è´Ÿè´£è§†è§‰ï¼‰ã€‚
+/// è§†è§‰ç½‘æ ¼ç”±åœ°é¢æè´¨ä¸Šçš„ç¨‹åºåŒ–ç½‘æ ¼ Shaderï¼ˆCustom/GridGroundï¼‰ç»˜åˆ¶ã€‚
+/// æä¾›æ ¼å­åæ ‡ä¸ 3D ä¸–ç•Œåæ ‡äº’è½¬ã€èŒƒå›´æŸ¥è¯¢ã€‚
 /// </summary>
 public class GridManager : MonoBehaviour
 {
-    [Header("Íø¸ñÅäÖÃ")]
-    [SerializeField] int width = 12;        // ÁĞÊı
-    [SerializeField] int height = 12;       // ĞĞÊı
-    [SerializeField] float cellSize = 1f;   // Ã¿¸ñµÄÊÀ½ç³ß´ç
+    [Header("ç½‘æ ¼å‚æ•°")]
+    [SerializeField] int width = 15;        // åˆ—æ•°
+    [SerializeField] int height = 15;       // è¡Œæ•°
+    [SerializeField] float cellSize = 1f;   // æ¯æ ¼ä¸–ç•Œå°ºå¯¸
 
-    [Header("ÒıÓÃ")]
-    [SerializeField] GameObject cellPrefab; // ¸ñ×ÓµÄÊÓ¾õÔ¤ÖÆÌå
-    [SerializeField] Transform gridRoot;    // Éú³ÉµÄ¸ñ×Ó¹ÒËüÏÂÃæ£¬Hierarchy Õû½à
-
-    void Start()
-    {
-        BuildGrid();
-    }
-
-    // Éú³É 12¡Á12 ¸ö¸ñ×Ó
-    void BuildGrid()
-    {
-        for (int x = 0; x < width; x++)
-        {
-            for (int y = 0; y < height; y++)
-            {
-                GameObject cell = Instantiate(cellPrefab, gridRoot);
-                cell.transform.position = GridToWorld(new Vector2Int(x, y));
-                cell.name = $"Cell_{x}_{y}";
-            }
-        }
-    }
-
-    /// <summary>Íø¸ñ×ø±ê ¡ú ÊÀ½ç×ø±ê£º°Ñ 0..11 Æ½ÒÆ³ÉÒÔÍø¸ñÖĞĞÄÎªÔ­µã (-5.5..5.5)</summary>
+    /// <summary>æ ¼å­ -> ä¸–ç•Œï¼ˆæ ¼å­ä¸­å¿ƒï¼‰ã€‚0..11 æ˜ å°„åˆ° -5.5..5.5</summary>
     public Vector3 GridToWorld(Vector2Int grid)
     {
         float worldX = (grid.x - (width - 1) * 0.5f) * cellSize;
@@ -42,7 +20,7 @@ public class GridManager : MonoBehaviour
         return new Vector3(worldX, 0f, worldZ);
     }
 
-    /// <summary>ÊÀ½ç×ø±ê ¡ú Íø¸ñ×ø±ê£¨ÒÔºóÊó±êµãÑ¡¸ñ×Ó»áÓÃµ½£©</summary>
+    /// <summary>ä¸–ç•Œ -> æ ¼å­ï¼ˆè½åœ¨å“ªä¸ªæ ¼å­ï¼‰</summary>
     public Vector2Int WorldToGrid(Vector3 world)
     {
         int x = Mathf.RoundToInt(world.x / cellSize + (width - 1) * 0.5f);
@@ -50,10 +28,19 @@ public class GridManager : MonoBehaviour
         return new Vector2Int(x, y);
     }
 
-    /// <summary>×ø±êÊÇ·ñÔÚÍø¸ñ·¶Î§ÄÚ£¨·ÀÖ¹Ô½½ç£©</summary>
+    /// <summary>æ˜¯å¦åœ¨ç½‘æ ¼èŒƒå›´å†…ï¼ˆç”¨äºç¦æ­¢è¶Šç•Œï¼‰</summary>
     public bool IsInside(Vector2Int grid)
     {
         return grid.x >= 0 && grid.x < width
             && grid.y >= 0 && grid.y < height;
     }
+
+    /// <summary>ç½‘æ ¼åˆ—æ•°ï¼ˆåªè¯»ï¼Œä¾›å…¶ä»–ç³»ç»Ÿéå†/æŸ¥è¯¢ï¼‰ã€‚</summary>
+    public int Width => width;
+
+    /// <summary>ç½‘æ ¼è¡Œæ•°ï¼ˆåªè¯»ï¼‰ã€‚</summary>
+    public int Height => height;
+
+    /// <summary>æ¯æ ¼çš„ä¸–ç•Œå°ºå¯¸ï¼ˆåªè¯»ï¼‰ã€‚ç›¸æœºç­‰ç³»ç»Ÿè®¡ç®—â€œåœ°å›¾ä¸–ç•ŒèŒƒå›´â€æ—¶éœ€è¦å®ƒã€‚</summary>
+    public float CellSize => cellSize;
 }

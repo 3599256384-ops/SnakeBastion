@@ -54,3 +54,9 @@ desktop.ini
 
 # 其他
 [Pp]roject[Ss]ettings/ProjectVersion.txt.bak
+
+# ===== 本项目额外排除（2026-10-28）=====
+# 编码修复时的临时备份（Pathfinding.cs 已转成 UTF-8，备份不再需要）
+Pathfinding.cs.gbk.bak
+# 策划文档：二进制文件，git 无法做行级 diff，留在本地单独提交给老师
+*.docx
