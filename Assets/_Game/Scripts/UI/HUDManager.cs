@@ -416,7 +416,7 @@ public class HUDManager : MonoBehaviour
             // 不提示的话新手很容易站在原地等敌人出现，把这段已经加长的备战期白白浪费掉。
             if (waveManager.CurrentWave <= 0 && waveManager.PrepTimeRemaining > 0f)
             {
-                lines.Add("<color=#FFD84D>备战期：先去吃场上的能量球 → Space 长身 / E 后点击蛇身造炮塔</color>");
+                lines.Add("<color=#FFD84D>备战期：先去吃场上的能量球 → 点底部卡片（炮塔 / 长身）</color>");
             }
         }
 
@@ -436,7 +436,7 @@ public class HUDManager : MonoBehaviour
 
             if (snake.IsTurretEditMode)
             {
-                lines.Add("<color=#FFD84D>炮塔编辑模式：点击蛇身中段建造</color>");
+                lines.Add("<color=#FFD84D>炮塔编辑待命：点击蛇身中段建造（再点一次卡片可取消）</color>");
             }
         }
 

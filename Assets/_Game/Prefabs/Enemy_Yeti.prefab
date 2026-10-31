@@ -8,6 +8,11 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: -7923764110535651215, guid: c9e394db78de20c4bbc330d41049b413,
+        type: 3}
+      propertyPath: m_Controller
+      value: 
+      objectReference: {fileID: 9100000, guid: f1d345d453aebd3469011cd79306d3a8, type: 2}
     - target: {fileID: -3717114202187975224, guid: c9e394db78de20c4bbc330d41049b413,
         type: 3}
       propertyPath: m_LocalScale.x
@@ -88,6 +93,12 @@ PrefabInstance:
       addedObject: {fileID: 1244996503244386455}
   m_SourcePrefab: {fileID: -3199799093341109342, guid: c9e394db78de20c4bbc330d41049b413,
     type: 3}
+--- !u!95 &5790100133097263969 stripped
+Animator:
+  m_CorrespondingSourceObject: {fileID: -7923764110535651215, guid: c9e394db78de20c4bbc330d41049b413,
+    type: 3}
+  m_PrefabInstance: {fileID: 4779361409404027664}
+  m_PrefabAsset: {fileID: 0}
 --- !u!1 &6733977383619727009 stripped
 GameObject:
   m_CorrespondingSourceObject: {fileID: 2242888416370347441, guid: c9e394db78de20c4bbc330d41049b413,
@@ -113,13 +124,21 @@ MonoBehaviour:
   moveSpeed: 0.8
   repathInterval: 0.5
   viewHeight: 0
+  turnSpeed: 12
+  modelYawOffset: 0
+  animator: {fileID: 5790100133097263969}
+  movingParam: Moving
+  attackingParam: Attacking
+  logAnimation: 0
   maxHp: 8
   hitFlashColor: {r: 1, g: 1, b: 1, a: 1}
   hitFlashDuration: 0.1
   biteDamage: 0.5
   biteInterval: 1.5
+  biteReach: 1.3
+  biteReleaseDistance: 1.4
   coreDamage: 1
   coreAttackInterval: 1
-  detourTolerance: 2
+  detourTolerance: 0
   minBiteCommit: 1.5
   goalSwitchMargin: 2

@@ -432,9 +432,19 @@ public class FollowCamera : MonoBehaviour
         Vector2 bottomLeft = GroundPoint(-w, -h);
         Vector2 bottomRight = GroundPoint(w, -h);
 
-        // 横向：取四个角里绝对值最大的（上边缘比下边缘宽）
-        halfWidth = Mathf.Max(Mathf.Abs(topLeft.x), Mathf.Abs(topRight.x),
-                              Mathf.Abs(bottomLeft.x), Mathf.Abs(bottomRight.x));
+        // 横向：用**画面中心线**的宽度，而不是最宽的上边缘。
+        //
+        // 【为什么不能取四个角的最大值】
+        //   真实地面覆盖是梯形：上边缘最宽、下边缘最窄。如果按最宽处夹，
+        //   limitX = mapHalfW - 最宽半宽 会算得过小甚至变负数 →
+        //   相机被死死钉在地图正中，左右完全不能动 ✗（这是踩过的坑）
+        //   实测 d=20/fov=60/16:9 时：上边缘 32.1、中心 20.5、下边缘 15.1，
+        //   地图半宽 29.5 → 用 32.1 会得到 limit = -2.6（负数，动不了）。
+        //
+        // 用中心线宽度（20.5）的代价：画面最上方那一条会略微超出地图左右边界。
+        // 但这个超出量很小，且只发生在"画面上边缘的角落"，视觉上几乎看不出；
+        // 相比"左右完全不能动"，这是明显更好的取舍。
+        halfWidth = w; // 中心线处的半宽 = 图像平面半宽（横向投影不改变长度）
 
         // 纵向：上边缘取正值最大、下边缘取负值绝对值最大
         farDist = Mathf.Max(topLeft.y, topRight.y);

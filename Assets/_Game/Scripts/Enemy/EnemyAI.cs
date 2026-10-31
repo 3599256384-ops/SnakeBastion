@@ -44,6 +44,49 @@ public class EnemyAI : MonoBehaviour
     [SerializeField] float repathInterval = 0.5f;  // 每隔多久重新寻路/重新评估（应对蛇移动）
     [SerializeField] float viewHeight = 0.6f;      // 视觉离地面高度（胶囊半高×缩放）
 
+    [Header("转向")]
+    // 转向速度：越大转得越快（12 ≈ 约 0.1 秒转到位，看着自然；30+ 就接近瞬间翻面）
+    [SerializeField] float turnSpeed = 12f;
+    // 模型自身"正面"的偏移角（度）：
+    //   0   = 模型正面朝 +Z（Unity 惯例，多数模型如此）
+    //   180 = 模型正面朝 -Z（常见于从 Blender 导出的、面向 -Y 的模型）
+    //   ±90 = 正面朝 +X / -X
+    // 判断方法：Play 时看敌人是不是"背对着走"或"横着走"，按需调整。
+    [SerializeField] float modelYawOffset = 0f;
+
+    [Header("动画")]
+    // 留空 = 不做动画（敌人静止不动，但逻辑照常）。所以没配动画也能正常玩。
+    [SerializeField] Animator animator;
+    // 与 Animator Controller 里 Parameters 的名字完全一致（大小写敏感）
+    [SerializeField] string movingParam = "Moving";
+    // 攻击用 **Bool**（持续状态），配合 Attack 状态**循环播放**。
+    //
+    // 【为什么不是 Trigger】（踩过的坑）
+    //   用 Trigger 时：触发一次 → 动画播完 → 自动回 Idle → 但敌人还在啃 → Idle 一直播 ✗
+    //   （现象：敌人在啃蛇，但动画是站着的）
+    //   用 Bool 时：啃咬期间 Attacking 一直为 true → Attack 状态一直保持（循环播放）✓
+    //   停止啃咬 → Attacking 变 false → 回 Idle ✓
+    //
+    // 【Bool 版必须注意的两个状态机设置】（否则会"每帧重新进入 → 动画抽搐"）
+    //   ① Any State → Attack 的 **Can Transition To Self 必须取消勾选**
+    //      勾选时：只要条件满足，连"已经在 Attack"都会被判定为"可以再进入一次"
+    //      → 每帧重新进入 → 动画重置到第 0 帧 → 抽搐 ✗
+    //   ② Attack → Idle 的条件必须是 Attacking = false（不能为空）
+    //      空条件会导致无条件退出 → 一进就出 ✗
+    [SerializeField] string attackingParam = "Attacking";
+    // 参数名对应的哈希值：每帧用字符串访问 Animator 会有哈希计算开销，
+    // 缓存成 int 后就是纯整数比较（Unity 官方的推荐做法）。
+    int movingHash;
+    int attackingHash;
+    // 上一次同步给 Animator 的状态，用于"只在变化时才写"，避免每帧都调 SetBool
+    bool lastAnimMoving;
+    bool lastAnimAttacking;
+    bool animHashesCached;
+
+    [Header("调试")]
+    // 临时诊断：打印每次动画参数变化（默认关，排查问题时打开）
+    [SerializeField] bool logAnimation = false;
+
     [Header("自身生命（炮塔用）")]
     [SerializeField] int maxHp = 8;
 
@@ -58,21 +101,48 @@ public class EnemyAI : MonoBehaviour
     [Header("啃蛇身")]
     [SerializeField] float biteDamage = 0.5f;      // 每口伤害
     [SerializeField] float biteInterval = 1.5f;    // 啃咬冷却（秒）
+    // 啃咬判定半径（世界单位）：从敌人中心算，视觉上够得着的距离。
+    // 一格 = 1 单位，这里给 1.3 是为了容错"方块滑行到半路"的情况
+    // （方块中心可能离敌人 1.0~1.4 之间浮动，取小了会"看得见却咬不到"）。
+    [SerializeField] float biteReach = 1.3f;
+    // 脱离距离（世界单位）：已经咬住的那节蛇跑得比这更远时，放弃它、重新找目标。
+    //
+    // 【为什么必须要有这个参数】（踩过的坑）
+    //   敌人一旦进入啃咬状态，会"记住"那一节的索引一直咬下去 —— 这解决了"蛇滑行时咬错节"的问题，
+    //   但带来了新问题：**蛇走开了，敌人还在原地对着空气咬** ✗
+    //   所以每帧都要检查"我咬的那节还在我够得着的范围内吗"，超了就重新选。
+    //
+    // 取值原则：**比 biteReach 稍大一点**（给"方块滑走一半又滑回来"留点宽容），
+    // 但也不能太大，否则会出现"隔着两格咬空气"。默认 1.6 ≈ 一格半。
+    [SerializeField] float biteReleaseDistance = 1.6f;
 
     [Header("啃核心")]
     [SerializeField] int coreDamage = 1;
     [SerializeField] float coreAttackInterval = 1f;
 
     [Header("进攻路线（挡路就拆墙）")]
-    // 绕行的“额外步数”在这个范围内 → 绕过去；超过 → 拆掉挡路的那节蛇身。
-    // 越小 = 敌人越爱啃墙（墙越“硬”、越像真正的塔防）；越大 = 越接近“能绕就绕”的旧行为。
+    // 【已废弃，保留仅为兼容场景里已有的序列化数据】
+    // 旧策略用“绕行额外步数是否超过本值”来决定啃不啃，但曼哈顿距离本身已包含直角绕行成本，
+    // 导致 L 形墙的 detour 恒为 0 → 敌人永远绕、永不啃。
+    // 现在改为“下一步要踩的格子是蛇就啃”（见 RequestNext 注释），这个字段不再参与任何判断。
+    // 保留而不删除：一是避免场景里那条数据变成未知字段，二是万一想回退到旧策略方便对比。
+#pragma warning disable 414
     [SerializeField] int detourTolerance = 2;
-    // 啃咬粘性：开始啃之后，至少每隔这么久才允许重新考虑“是不是改绕路更好”，
-    // 避免蛇在墙边来回摆动时敌人“啃一下、走半步、再啃一下”地抽搐。
+#pragma warning restore 414
+    // 【已废弃】啃咬粘性。
+    // 旧策略：开始啃之后至少啃满这么久才允许重新考虑，防止"啃一下走半步"。
+    // 现在改成 PvZ 式"有就啃、没有就走"（每帧重新确认面前有没有蛇），不再需要粘性。
+    // 保留不删：避免场景里的旧数据变成未知字段，也方便以后想回退对比。
+#pragma warning disable 414
     [SerializeField] float minBiteCommit = 1.5f;
-    // 换目标格的门槛：新目标必须比当前目标至少短这么多步才值得换。
-    // 这就是“瞄定一条路线”的稳定性来源（否则两个等距的目标格会来回跳，敌人原地抖）。
+#pragma warning restore 414
+    // 【已废弃】换目标格的门槛。
+    // 旧策略：当前目标仍可达时，只有新目标比它短 goalSwitchMargin 步以上才换。
+    // 现在改成“目标一旦选定就不再换”（见 UpdateGoalCell 注释），这个字段不再参与判断。
+    // 保留不删：避免场景里的旧数据变成未知字段，也方便以后想回退对比。
+#pragma warning disable 414
     [SerializeField] int goalSwitchMargin = 2;
+#pragma warning restore 414
 
     // 四方向，static readonly 全局只建一次
     static readonly Vector2Int[] Dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
@@ -80,9 +150,28 @@ public class EnemyAI : MonoBehaviour
     State state;
     Vector2Int currentGrid;          // 已到达的逻辑格
     Vector2Int? moveTarget;          // 正在走向的格（null=当前没有目标）
-    Vector2Int biteTarget;           // 正在啃的蛇身格
-    Vector2Int? goalGrid;            // 锁定的进攻目标格（核心四邻之一）；null = 四个都不可达 → 走兜底逻辑
-    float biteCommitTimer;           // 啃咬粘性倒计时（>0 期间不轻易改判为“绕路”）
+    // 正在啃的蛇节点**索引**（不是格子！）。
+    // 为什么存索引而不是格子：蛇在滑行，逻辑格随时在变；只有"咬住这一节"才稳定。
+    // 索引在节点被咬断后可能越界，所以每次啃咬都要校验（见 TickBiteSnake）。
+    int biteTargetIndex = -1;
+
+    // ===== 固定路线（V4：出生时定一次，之后永不重算）=====
+    // 【为什么要固定路线】
+    //   旧逻辑每 0.5 秒重算一次 BFS，蛇一动路径长度就变，
+    //   于是敌人会"走一半发现另一条路更短 → 掉头"，玩家看到的就是无意义的绕路。
+    //   现在改成：**出生时随机挑一个核心邻格，算一条到它的路径，之后只沿这条路走**。
+    //   好处：
+    //     · 行为完全可预测（玩家能看出它冲哪边来）
+    //     · 零 BFS（只在出生时算一次，之后每帧只查"下一格是什么"）
+    //     · 彻底消灭绕路
+    //   蛇挡在路上怎么办？→ 啃掉它（"挡路就拆"），路线本身不变。
+    readonly List<Vector2Int> path = new List<Vector2Int>();  // 从出生格到目标格的完整路径（不含出生格）
+    int pathIndex;                   // 当前走到路径的第几格（= 下一步要走的那格的下标）
+    Vector2Int? goalGrid;            // 锁定的进攻目标格（核心四邻之一）；null = 出生时没找到可达的
+
+    // 【已废弃】啃咬粘性倒计时。现在改为 PvZ 式"有就啃、没有就走"，不再使用。
+    // 保留不删：避免其他代码引用时报错，也方便以后想回退对比。
+    [System.NonSerialized] float biteCommitTimer;
     float repathTimer;               // 重新寻路/评估计时
     float actionTimer;               // 攻击/啃咬节拍累计
     int hp;                          // 当前血量
@@ -243,9 +332,12 @@ public class EnemyAI : MonoBehaviour
         // （Random 必须写全 UnityEngine.Random：本文件 using 了 System，裸写会二义 CS0104。）
         repathTimer = UnityEngine.Random.Range(0f, Mathf.Max(0.05f, repathInterval));
 
-        // 进攻路线也要清空：池化复用出来的敌人不能带着“上一波的进攻目标格 / 啃咬粘性”
+        // 进攻路线也要清空：池化复用出来的敌人不能带着“上一波的路线”
         goalGrid = null;
         biteCommitTimer = 0f;
+        biteTargetIndex = -1;   // 上一局咬的那一节：必须清掉，否则会对着新蛇的同一索引乱咬
+        path.Clear();
+        pathIndex = 0;
 
         // 确定出生格：未指定则自动在边缘选空格
         if (spawnGrid.x < 0) spawnGrid = PickEdgeCell();
@@ -253,7 +345,12 @@ public class EnemyAI : MonoBehaviour
 
         transform.position = GridWorld(currentGrid); // 放到出生格
 
-        RequestNext(); // 求第一步（它会根据有没有路，把 state 设成 Moving 或交给 DecodeBlocked）
+        // ★ 出生时算一次路线（之后永不重算）：
+        //   随机挑一个核心邻格，BFS 出一条到它的路径。
+        //   注意必须在 currentGrid 设好之后调用 —— 路径是从"出生格"出发算的。
+        BuildPathOnce();
+
+        RequestNext(); // 求第一步（它会根据路线下一格是空/蛇/核心，决定走/啃/打）
     }
 
     /// <summary>
@@ -320,6 +417,57 @@ public class EnemyAI : MonoBehaviour
             case State.AttackCore: TickAttackCore(); break;
             case State.Waiting: TickWaiting(); break;
         }
+
+        UpdateAnimation();
+    }
+
+    /// <summary>
+    /// 把当前 AI 状态同步给 Animator。
+    ///   · Moving   用 **Bool**：走/不走（Walk ↔ Idle）
+    ///   · Attacking 用 **Bool**：在不在啃咬（Any State → Attack）
+    /// 两个都是"持续状态"，所以在值变化时才写一次即可。
+    ///
+    /// 【关键：状态机那边的设置必须配合】
+    ///   · Attack 状态要勾 **Loop Time**（啃咬期间循环播）
+    ///   · Any State → Attack 要**取消** Can Transition To Self（否则每帧重新进入 → 抽搐）
+    ///   · Attack → Idle 的条件是 Attacking = false（不能为空）
+    /// 详见 attackingParam 字段上方的注释。
+    ///
+    /// 【为什么只在"值变化时"才写参数】
+    ///   Animator 的参数写入会触发内部查找与状态机求值。
+    ///   敌人多起来后（几十只）每帧无脑调用是纯浪费，还可能反复触发过渡判断。
+    /// </summary>
+    void UpdateAnimation()
+    {
+        if (animator == null) return; // 没配动画：直接跳过（游戏照常运行）
+
+        if (!animHashesCached)
+        {
+            movingHash = Animator.StringToHash(movingParam);
+            attackingHash = Animator.StringToHash(attackingParam);
+            animHashesCached = true;
+        }
+
+        bool isMoving = state == State.Moving;
+        bool isAttacking = state == State.BiteSnake || state == State.AttackCore;
+
+        if (isMoving != lastAnimMoving)
+        {
+            lastAnimMoving = isMoving;
+            animator.SetBool(movingHash, isMoving);
+        }
+
+        if (isAttacking != lastAnimAttacking)
+        {
+            lastAnimAttacking = isAttacking;
+            animator.SetBool(attackingHash, isAttacking);
+
+            if (logAnimation)
+            {
+                Debug.Log($"[动画] {name}: state={state} attacking={isAttacking} " +
+                          $"→ SetBool(\"{attackingParam}\", {isAttacking})");
+            }
+        }
     }
 
     #endregion
@@ -328,59 +476,218 @@ public class EnemyAI : MonoBehaviour
 
     /// <summary>
     /// 一次完整决策（开局 / 每到达一格 / 移动中每 0.5 秒 / 目标格被占时都会调用）：
-    ///   ① 先选定或保持“进攻目标格”（核心四邻中可达且最优的那个）—— **保持**就是“瞄定路线”；
+    ///   ① 选定或保持“进攻目标格”（核心四邻中可达且最优的那个）—— **保持**就是“瞄定路线”；
     ///   ② 已经贴到核心 → 打核心；
-    ///   ③ 目标格可达 → 算“绕行额外步数”：在容忍度内就绕，超出就拆掉挡路的那节蛇身；
-    ///   ④ 目标格不可达（被蛇切断）→ 同样优先拆墙（拆通了路自然就通）；
-    ///   ⑤ 四个邻格全都不可达（核心被彻底围死）→ 走兜底逻辑（改造前的老行为）。
-    /// 这样设计的目的：让“蛇身墙”真正有阻挡意义（挡住就得拆），同时避免敌人因为每 0.5 秒重算
-    /// 而在两条路线之间来回抖（目标格有切换门槛、啃咬有粘性）。
+    ///   ③ **下一步要去的格子被蛇占了 → 直接啃它**（“挡路就拆”策略）；
+    ///   ④ 目标格不可达（被蛇切断）→ 同样优先拆墙；
+    ///   ⑤ 四个邻格全都不可达（核心被彻底围死）→ 走兜底逻辑。
+    ///
+    /// 【为什么改成“挡路就啃”，而不是“绕行代价超过阈值才啃”】
+    ///   旧逻辑用 detour = 有障碍步数 − 曼哈顿距离 来判断。问题是：
+    ///   **曼哈顿距离本身就包含了“横着走再竖着走”的成本**，所以当蛇是一道 L 形/直角墙时，
+    ///   绕过去的步数恰好等于曼哈顿距离 → detour = 0 → 敌人永远选择绕、永远不啃 ✗
+    ///   （实测：把 tolerance 调成 0，敌人反而全都绕着走，一个都不啃。）
+    ///
+    ///   而这个游戏的核心玩法是“蛇用身体筑墙”，墙的意义就是“逼敌人拆”。
+    ///   所以策略改成：**只要下一步要踩的格子是蛇，就停下来啃它**。
+    ///   这样玩家能真正用蛇身挡住敌人，而不是被敌人绕过去。
+    /// </summary>
+    /// <summary>
+    /// 一次决策（每走到一格 / 每 0.5 秒 都会调用）。
+    ///
+    /// 【V4 固定路线：不再做任何 BFS】
+    ///   路线在出生时就定好了（见 BuildPathOnce），之后永不重算。
+    ///   这里只做三件事：
+    ///     ① 贴着核心 → 打核心
+    ///     ② 看"路线的下一格"是什么：
+    ///          · 蛇 → 啃它（且必须在攻击半径内够得着）
+    ///          · 空 → 走过去
+    ///          · 核心 → 打核心
+    ///     ③ 路线走完了（或没有路线）→ 原地等待
+    ///
+    /// 【为什么这样能解决"意义不明的绕路"】
+    ///   旧逻辑每 0.5 秒重算一次路径，蛇一动路径长度就变，
+    ///   敌人就会"走一半发现另一条更短 → 掉头"，观感就是来回绕。
+    ///   现在路线固定，它只可能沿一条线推进：要么走过去，要么把挡路的蛇啃掉。
     /// </summary>
     void RequestNext()
     {
-        // 只做一次 BFS：拿到“从当前位置到每个可达格的步数”。挑目标格、算绕行代价都用它，
-        // 省掉“对 4 个候选格各跑一次”的重复搜索（见 Pathfinding.DistancesFrom 的注释）。
-        Dictionary<Vector2Int, int> dist = Pathfinding.DistancesFrom(
-            grid.Width, grid.Height, currentGrid, IsBlocked);
-
-        UpdateGoalCell(dist); // 目标格：核心四邻中最优的那个；全不可达 → null
-
-        if (!goalGrid.HasValue)
-        {
-            LegacyRequestNext(); // 兜底：核心被围死，用“最近可达格 + 啃挡路”的老逻辑
-            return;
-        }
-
+        // ① 贴着核心：直接打（不管路线走没走完）
         if (GridDist(currentGrid, core.CoreGrid) == 1)
         {
-            EnterAttackCore(); // 已经贴着核心：先打核心（不管目标格是哪一个邻格）
+            EnterAttackCore();
             return;
         }
 
-        if (!dist.TryGetValue(goalGrid.Value, out int pathLen))
+        // ② 没有路线（出生时四个邻格全被围死）：走兜底逻辑
+        if (path.Count == 0 || pathIndex >= path.Count)
         {
-            DecideMeleeOrApproach(); // 目标格不在距离图里 = 不可达：拆墙（拆通了路就通了）
+            // 路线走完却还没到核心（理论上不该发生）：打核心或等待
+            if (GridDist(currentGrid, core.CoreGrid) == 1) { EnterAttackCore(); return; }
+            EnterWaiting();
             return;
         }
 
-        int detour = pathLen - GridDist(currentGrid, goalGrid.Value); // 额外绕了多少步（0 = 直线可达）
+        Vector2Int nextCell = path[pathIndex];
 
-        if (detour <= detourTolerance)
+        // ③ 路线下一格是核心 → 打核心
+        if (nextCell == core.CoreGrid)
         {
-            if (MoveOneStepTowardGoal()) return; // 绕得起：绕
+            EnterAttackCore();
+            return;
         }
 
-        DecideMeleeOrApproach(); // 绕太远（或迈不出步子）：优先拆墙，没墙可拆就继续靠近
+        // ④ 路线下一格被蛇占着 → 啃它（前提：攻击半径内够得着）
+        if (snake.Occupies(nextCell))
+        {
+            if (TryFindBiteTargetOnCell(nextCell, out biteTargetIndex))
+            {
+                EnterBiteSnake();
+                return;
+            }
+
+            // 够不着（蛇在滑行中，视觉位置还差半格）→ 原地等，下一帧再试
+            EnterWaiting();
+            return;
+        }
+
+        // ⑤ 路线下一格是空的 → 走过去
+        moveTarget = nextCell;
+        state = State.Moving;
     }
 
     /// <summary>
-    /// 选定 / 保持进攻目标格：核心四邻里“从当前位置可达、且路径最短”的那一个。
-    /// dist 参数就是调用方刚算好的距离图（**一次 BFS** 覆盖 4 个候选格 + 当前目标，不必重复搜索）。
-    /// 稳定性规则（关键）：当前目标仍然可达时，只有新目标比它**至少短 goalSwitchMargin 步**才换 ——
-    /// 否则目标会在两个等距格之间来回跳，敌人就原地抖（这是改造前“取第一个最小格”的隐患）。
+    /// 出生时算一次路线：随机挑一个核心邻格，BFS 出一条到它的路径，存进 path。
+    ///
+    /// 【为什么随机】
+    ///   每个敌人从不同方向进攻，玩家需要分兵防守；如果全都走同一条路，
+    ///   防守就变成"堆一个点"，没有策略深度。
+    ///
+    /// 【为什么 BFS 只在出生时算一次】
+    ///   之后蛇怎么动都不影响这条路 —— 蛇挡路就啃掉，路线本身不变。
+    ///   这样既有"从出生点绕开地图障碍"的合理性，又完全没有运行时开销。
+    ///
+    /// 【为什么障碍判定要忽略蛇】
+    ///   出生时蛇可能刚好挡在路上，但那条路依然是"逻辑上正确的进攻路线"；
+    ///   敌人会把挡路的蛇啃掉再继续走。如果把蛇算进障碍，
+    ///   出生时就会选一条"躲开蛇"的路线 → 又变成绕路。
     /// </summary>
+    void BuildPathOnce()
+    {
+        path.Clear();
+        pathIndex = 0;
+        goalGrid = null;
+
+        // 收集"核心四邻中在地图内"的候选格
+        var candidates = new List<Vector2Int>(4);
+        for (int i = 0; i < Dirs.Length; i++)
+        {
+            Vector2Int c = core.CoreGrid + Dirs[i];
+            if (grid.IsInside(c)) candidates.Add(c);
+        }
+
+        if (candidates.Count == 0) return; // 核心贴边到没有邻格（理论上不可能）
+
+        // 随机打乱候选顺序，逐个尝试：找到第一条能走通的路就用它
+        // （打乱而不是"随便挑一个然后失败就放弃"：避免随机到被围死的方向就原地不动）
+        for (int i = candidates.Count - 1; i > 0; i--)
+        {
+            int j = UnityEngine.Random.Range(0, i + 1);
+            (candidates[i], candidates[j]) = (candidates[j], candidates[i]);
+        }
+
+        foreach (Vector2Int goal in candidates)
+        {
+            if (!TryBuildPathTo(goal, out List<Vector2Int> result)) continue;
+
+            path.AddRange(result);
+            goalGrid = goal;
+            return;
+        }
+
+        // 四个方向全走不通（核心被完全围死）：path 留空，运行时走兜底逻辑
+    }
+
+    /// <summary>
+    /// 用 BFS 算一条从当前位置到 goal 的路径（忽略蛇身，只避开核心格）。
+    /// 成功时 result 是"不含起点、含终点"的格子序列；失败返回 false。
+    /// </summary>
+    bool TryBuildPathTo(Vector2Int goal, out List<Vector2Int> result)
+    {
+        result = null;
+
+        // 复用 Pathfinding 的距离图：它记录"每个可达格是从哪来的"，可以反推整条路径
+        Dictionary<Vector2Int, int> dist = Pathfinding.DistancesFrom(
+            grid.Width, grid.Height, currentGrid, IsBlockedIgnoringSnake);
+
+        if (!dist.ContainsKey(goal)) return false; // 走不到
+
+        // 从 goal 反向贪心回溯：每步找一个"距离比当前小 1"的邻居
+        var reversed = new List<Vector2Int>();
+        Vector2Int cur = goal;
+        int guard = 0;
+
+        while (cur != currentGrid)
+        {
+            reversed.Add(cur);
+
+            int curDist = dist[cur];
+            bool stepped = false;
+
+            for (int i = 0; i < Dirs.Length; i++)
+            {
+                Vector2Int n = cur + Dirs[i];
+                if (!dist.TryGetValue(n, out int d)) continue; // 不可达/越界
+                if (d != curDist - 1) continue;                // 只走"距离刚好小 1"的邻居
+
+                cur = n;
+                stepped = true;
+                break;
+            }
+
+            if (!stepped) return false;      // 理论上不会发生（距离图保证有路）
+            if (++guard > 10000) return false; // 防御：避免极端情况死循环
+        }
+
+        reversed.Reverse(); // 反转成"从起点出发"的顺序
+        result = reversed;
+        return true;
+    }
+
+    /// <summary>
+    /// 选定进攻目标格：核心四邻里“从当前位置可达、且路径最短”的那一个。
+    ///
+    /// 【关键规则：只选一次，之后不再更换】
+    ///   一旦选定某个邻格，就一直朝它走，直到出现下列**不得不换**的情况：
+    ///     · 那个邻格变得不可达（被蛇堵死）→ 换一个可达的
+    ///     · 四个邻格全不可达 → goalGrid = null，交给兜底逻辑
+    ///
+    /// 【为什么去掉“新目标明显更短才换”的门槛】（踩过的坑）
+    ///   旧逻辑是：当前目标还能用，且新目标比它短 goalSwitchMargin 步以上才换。
+    ///   问题是敌人**每 0.5 秒重算一次**，蛇又一直在动，路径长度不断变化 ——
+    ///   只要某次重算让另一个邻格“刚好短了 2 步”，它就会换目标、掉头，
+    ///   于是出现“走到一半又绕回去”的观感 ✗（玩家看到的就是"老是在绕路"）
+    ///   改成“只选一次”之后，敌人的路线是**一条直线到底**，非常直观：
+    ///   它瞄准某个邻格 → 路上有蛇就啃 → 啃通了继续走 → 到了就打核心。
+    ///   这也更符合塔防的观感（敌人像在“冲一个点”，而不是在找最优解）。
+    ///
+    /// dist 参数是调用方刚算好的距离图（一次 BFS 覆盖 4 个候选格），不必重复搜索。
+    /// </summary>
+    /// <remarks>
+    /// 【V4 已废弃，保留不删】
+    ///   现在路线在出生时由 BuildPathOnce 算一次并缓存（path 列表），运行时不再调用本方法。
+    ///   保留它的原因：万一想回退到"运行时动态选目标"的策略，可以直接接回来；
+    ///   另外也方便对照阅读两种策略的差异。
+    /// </remarks>
     void UpdateGoalCell(Dictionary<Vector2Int, int> dist)
     {
+        // 已经有目标，且它仍然可达 → 保持不变（这就是"只选一次"）
+        if (goalGrid.HasValue)
+        {
+            if (dist.ContainsKey(goalGrid.Value)) return; // 还通着：不换
+            // 不可达了（被蛇堵死）：往下走，重新挑一个
+        }
+
         int bestLen = int.MaxValue;
         Vector2Int best = default;
 
@@ -403,18 +710,13 @@ public class EnemyAI : MonoBehaviour
             return;
         }
 
-        if (goalGrid.HasValue)
-        {
-            int currentLen = dist.TryGetValue(goalGrid.Value, out int cl) ? cl : -1;
-
-            // 当前目标还好用、且没有明显更优的 → 保持不变（“瞄定路线”就来自这里）
-            if (currentLen >= 0 && bestLen + goalSwitchMargin > currentLen) return;
-        }
-
         goalGrid = best;
     }
 
-    /// <summary>朝当前目标格走一步；返回是否真的定下了移动目标。</summary>
+    /// <summary>
+    /// 【V4 已废弃，保留不删】沿"当前 goalGrid"走一步。
+    /// 现在路线固定（path 列表），由 RequestNext 直接读 path[pathIndex]，不再需要这个。
+    /// </summary>
     bool MoveOneStepTowardGoal()
     {
         Vector2Int? next = Pathfinding.FindNextStep(
@@ -428,23 +730,22 @@ public class EnemyAI : MonoBehaviour
     }
 
     /// <summary>
-    /// “能打就打，打不到就继续靠近目标，实在动不了就等一会儿”：
-    ///   ① 贴核心 → 打核心；② 四邻有蛇 → 啃（挑离目标格最近的那节）；③ 还能靠近 → 靠近；④ 都不行 → 等。
-    /// 把“该啃还是该走”的判断收在这一个方法里，避免散落多处导致行为不一致。
+    /// 【V4 已废弃，保留不删】“能打就打，打不到就靠近”的旧决策。
+    /// 现在 RequestNext 直接判断"路线下一格是蛇/空/核心"，逻辑更简单。
     /// </summary>
     void DecideMeleeOrApproach()
     {
         if (GridDist(currentGrid, core.CoreGrid) == 1) { EnterAttackCore(); return; }
 
-        if (TryFindAdjacentSnake(out biteTarget)) { EnterBiteSnake(); return; }
+        // 用**视觉距离**选目标（不是逻辑格），见 TryFindBiteTarget 的注释
+        if (TryFindBiteTarget(out biteTargetIndex)) { EnterBiteSnake(); return; }
 
         if (!MoveOneStepTowardGoal()) EnterWaiting();
     }
 
     /// <summary>
-    /// 兜底逻辑（核心四邻全部不可达，例如被蛇彻底围死）：沿用改造前的行为 ——
-    /// BFS 直奔核心格，走不到就停在“离核心最近的可达格”，再由 DecodeBlocked 决定啃什么。
-    /// 保留它的理由：“完全围死”时“目标格”这个概念失效了，而这套老逻辑本来就是为那种局面设计的。
+    /// 【V4 已废弃，保留不删】核心被完全围死时的兜底寻路。
+    /// 现在 BuildPathOnce 在出生时就处理了"四个方向全走不通"的情况（path 留空 → 原地等待）。
     /// </summary>
     void LegacyRequestNext()
     {
@@ -470,10 +771,25 @@ public class EnemyAI : MonoBehaviour
         return snake.Occupies(cell) || cell == core.CoreGrid;
     }
 
-    /// <summary>移动状态每帧：朝目标格滑动，到达后更新逻辑格、求下一步；并定时重算。</summary>
+    /// <summary>
+    /// “理想路线”的障碍判定：**只把核心格当障碍，完全忽略蛇身**。
+    ///
+    /// 用途：算出“如果没有蛇，我会怎么走”。拿它的下一步去和蛇的实际位置比对，
+    /// 就能知道**蛇有没有挡在我去核心的必经之路上** —— 这是“挡路就啃”策略的判据。
+    ///
+    /// 为什么不能直接用 IsBlocked 算：它已经把蛇身排除了，
+    /// 返回的下一步永远不是蛇格，于是“前面有蛇”这个判断永远不成立（这是上一版的 bug）。
+    /// </summary>
+    bool IsBlockedIgnoringSnake(Vector2Int cell)
+    {
+        return cell == core.CoreGrid; // 核心格仍然不能进入（那是终点本身）
+    }
+
+    /// <summary>移动状态每帧：朝目标格滑动，到达后推进路线、求下一步。</summary>
     void TickMoving()
     {
-        // 定时重新评估（蛇可能移动让路或挡路）
+        // 定时重新评估：蛇可能移走，让被挡的路重新可用；也可能新蛇挡上来。
+        // 注意：这只是"重新检查下一格"，**不会重算路线**（路线在出生时就定死了）。
         repathTimer += Time.deltaTime;
         if (repathTimer >= repathInterval)
         {
@@ -483,8 +799,8 @@ public class EnemyAI : MonoBehaviour
 
         if (!moveTarget.HasValue) { RequestNext(); return; }
 
-        // 正在走的目标格若变成障碍（蛇移动过来挡路）：放弃这一步，用完整决策重来
-        // （可能改成拆墙、也可能改道 —— 由 RequestNext 统一决定）
+        // 正在走的目标格若变成障碍（蛇移动过来挡路）：放弃这一步，重新决策
+        // （RequestNext 会判定"路线下一格是蛇"→ 转为啃咬）
         if (IsBlocked(moveTarget.Value))
         {
             moveTarget = null;
@@ -494,23 +810,67 @@ public class EnemyAI : MonoBehaviour
 
         Vector3 targetWorld = GridWorld(moveTarget.Value);
 
+        // 转向：让模型面朝"它正在走的方向"。
+        // 不转的话，敌人会像方块一样横向滑行，看着很假。
+        // 用 Slerp 平滑转向（而不是瞬间对齐）：格子移动是一格一格跳的，
+        // 瞬间转向会让模型在拐角处"啪"地一下翻面。
+        FaceTowards(targetWorld - transform.position);
+
         // MoveTowards：朝目标匀速移动，最多移动 moveSpeed*dt，自动不会越过目标
         transform.position = Vector3.MoveTowards(
             transform.position, targetWorld, moveSpeed * Time.deltaTime);
 
-        // 到达目标格：更新逻辑位置，再求下一步（统一由 RequestNext 决策）
+        // 到达目标格：更新逻辑位置，推进路线索引，再求下一步
         if (Vector3.Distance(transform.position, targetWorld) < 0.02f)
         {
             currentGrid = moveTarget.Value;
             moveTarget = null;
+
+            // ★ 推进固定路线：如果刚到的这一格正好是"路线上的下一格"，索引前移
+            //    （用判断而不是无脑 ++：万一因为啃咬/等待导致位置和路径不同步，也不会越界）
+            if (pathIndex < path.Count && path[pathIndex] == currentGrid)
+            {
+                pathIndex++;
+            }
+
             RequestNext();
         }
     }
 
     /// <summary>
+    /// 让模型平滑地朝向某个方向（只用水平面，忽略 Y 分量）。
+    ///
+    /// 【为什么要忽略 Y】敌人贴地移动，方向向量的 Y 分量应该恒为 0；
+    /// 但如果目标点和自己在不同高度（比如 viewHeight 有差异），
+    /// 带上 Y 会让模型"抬头看天"。
+    ///
+    /// 【modelYawOffset 是什么】不同模型的"正面"不一样：
+    ///   · 多数模型正面朝 +Z（Unity 惯例）→ offset = 0
+    ///   · 有的模型正面朝 -Z（背对镜头）→ offset = 180
+    ///   · 有的朝 +X → offset = 90（或 -90）
+    /// 如果敌人转向后看起来"背对着走"或"横着走"，就是这里需要调。
+    /// </summary>
+    void FaceTowards(Vector3 dir)
+    {
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 0.0001f) return; // 方向退化：保持当前朝向，避免 LookRotation 报错
+
+        Quaternion look = Quaternion.LookRotation(dir.normalized, Vector3.up);
+        if (Mathf.Abs(modelYawOffset) > 0.01f)
+        {
+            look *= Quaternion.Euler(0f, modelYawOffset, 0f); // 修正模型自身的正面朝向
+        }
+
+        // 帧率无关的指数平滑：turnSpeed 越大转得越快（12 ≈ 约 0.1 秒转到位）
+        float t = 1f - Mathf.Exp(-turnSpeed * Time.deltaTime);
+        transform.rotation = Quaternion.Slerp(transform.rotation, look, t);
+    }
+
+    /// <summary>
     /// 移动中定时重新评估（每 repathInterval 秒一次）：直接走完整决策流程。
-    /// 为什么可以这么简单：切换目标格有 goalSwitchMargin 门槛、啃咬有 minBiteCommit 粘性，
-    /// 所以“每 0.5 秒重算”不会再导致敌人在两条路线之间来回抖。
+    /// 为什么可以这么简单：
+    ///   · 目标格**只选一次**（除非它变得不可达），所以不会因为重算而改道；
+    ///   · 啃咬是 PvZ 式"有就啃、没有就走"，每帧自己判断，不需要粘性。
     /// </summary>
     void ReconsiderPath()
     {
@@ -518,10 +878,8 @@ public class EnemyAI : MonoBehaviour
     }
 
     /// <summary>
-    /// 无法再靠近核心时，决定该做什么（按优先级）：
-    ///   1) 已贴在核心相邻格 -> 攻击核心
-    ///   2) 相邻有蛇身挡住   -> 啃蛇身
-    ///   3) 暂时没有目标     -> 进入 Waiting，定时重试
+    /// 【V4 已废弃，保留不删】旧版"走不动时该做什么"的分支（打核心 / 啃蛇 / 等待）。
+    /// 现在由 RequestNext 直接按"路线下一格是什么"决定，不再需要它。
     /// </summary>
     void DecodeBlocked()
     {
@@ -531,7 +889,7 @@ public class EnemyAI : MonoBehaviour
             return;
         }
 
-        if (TryFindAdjacentSnake(out biteTarget))
+        if (TryFindBiteTarget(out biteTargetIndex))
         {
             EnterBiteSnake();
             return;
@@ -544,84 +902,228 @@ public class EnemyAI : MonoBehaviour
 
     #region 啃蛇身
 
-    /// <summary>进入啃蛇身状态。同时重置“啃咬粘性”计时：既然决定啃了，就先啃满一段再说。</summary>
+    /// <summary>
+    /// 进入啃蛇身状态。
+    /// 重置 actionTimer：从"刚张开嘴"开始算，第一口在 biteInterval 之后咬下。
+    /// （不再重置 biteCommitTimer —— 粘性机制已废弃，见字段注释。）
+    /// </summary>
     void EnterBiteSnake()
     {
         actionTimer = 0f;
-        biteCommitTimer = minBiteCommit;
         state = State.BiteSnake;
     }
 
     void TickBiteSnake()
     {
-        // 目标格没有蛇身了（被别的敌人咬断 / 蛇移走）：重新评估，可能路通了或已贴核心
-        if (!snake.Occupies(biteTarget))
+        // 【V4 逻辑：只啃"路线上的下一格"那节蛇】
+        //   每帧检查：
+        //     · 路线下一格还是蛇吗？→ 是就继续啃，不是就走
+        //     · 那节蛇还够得着吗？  → 跑远了就重新找（蛇在滑行，可能暂时"够不着"）
+        //   不设粘性、不设最短啃咬时间 —— 蛇一让开敌人立刻就走（PvZ 式）。
+
+        // ① 路线走完了 / 没有路线 → 交给主决策
+        if (pathIndex >= path.Count)
         {
             RequestNext();
             return;
         }
 
-        // 粘性：每啃满 minBiteCommit 秒，才允许重新考虑“是不是改绕路更好”。
-        // 注意这里**不能**无条件调用 RequestNext —— 如果它重新决定啃，EnterBiteSnake 会把
-        // actionTimer 清零，咬的节拍就永远走不完。所以只在“确实绕得起”时才交给 RequestNext。
-        biteCommitTimer -= Time.deltaTime;
-        if (biteCommitTimer <= 0f)
+        Vector2Int targetCell = path[pathIndex];
+
+        // ② 路线下一格已经不是蛇了（蛇走开 / 被咬断）→ 立刻回去走路
+        if (!snake.Occupies(targetCell))
         {
-            biteCommitTimer = minBiteCommit;
-
-            if (goalGrid.HasValue)
-            {
-                int pathLen = Pathfinding.DistanceTo(grid.Width, grid.Height, currentGrid, goalGrid.Value, IsBlocked);
-                int detour = pathLen - GridDist(currentGrid, goalGrid.Value);
-
-                if (pathLen >= 0 && detour <= detourTolerance)
-                {
-                    RequestNext(); // 现在绕得起 → 重新决策（通常会改成走路）
-                    return;
-                }
-            }
+            RequestNext();
+            return;
         }
 
+        // ③ 重新锁定"那一格上的蛇节点"（每帧都查：蛇会滑行，索引也可能因断裂而失效）
+        if (!TryFindBiteTargetOnCell(targetCell, out biteTargetIndex))
+        {
+            // 逻辑上那格有蛇，但视觉上还够不着（滑行中）→ 原地等下一帧
+            // 不调用 RequestNext：否则会在"等"和"走"之间反复切换
+            return;
+        }
+
+        // ④ 面朝目标（用视觉位置，和玩家看到的一致）
+        IReadOnlyList<SnakeNode> nodes = snake.Nodes;
+        Vector3 targetPos = nodes[biteTargetIndex].view.transform.position;
+        FaceTowards(targetPos - transform.position);
+
+        // ⑤ 按固定节拍咬
         actionTimer += Time.deltaTime;
         if (actionTimer >= biteInterval)
         {
             actionTimer = 0f;
-            snake.DamageNodeAt(biteTarget, biteDamage);
-
-            // 啃咬音效：让“它正在拆我的墙”这件事听得见（比只看颜色变化直观）
+            snake.DamageNodeByIndex(biteTargetIndex, biteDamage);
             AudioManager.Instance?.PlayBite();
-
-            // 若这一口把节点咬断，DamageNodeAt 内部已执行断裂；
-            // 下一帧 Occupies 会发现目标消失、重新评估继续推进
         }
     }
 
     /// <summary>
-    /// 找相邻四向中“被蛇占据、且离**当前进攻目标格**最近”的格子，优先啃挡在去目标路上的那节。
-    /// 用目标格而不是核心格作为参照：这样啃的方向和它想走的路线一致（目标格未定时退回核心格）。
-    /// 找到返回 true、结果写入 result；否则返回 false。
+    /// 【V4 主用】在**指定格子**上找那节蛇，并确认它在我攻击半径内。
+    ///
+    /// 为什么按格子找，而不是遍历所有节点挑最近的：
+    ///   现在路线是固定的，敌人只关心"我下一步要踩的那格"有没有蛇。
+    ///   按格子找 → 精确、不会选到旁边不挡路的蛇、也不会因为几节距离相近而抖动。
+    ///
+    /// 为什么还要检查半径：
+    ///   蛇在滑行，逻辑上"那格被占"的瞬间，视觉上那节可能还在半格之外。
+    ///   如果不管距离直接咬，就会出现"隔空啃"的观感 ✗
+    ///   所以要求：**视觉位置**到我 的水平距离 ≤ biteReach 才允许咬。
+    ///
+    /// 返回 true 时 nodeIndex 是那一节的索引（给 DamageNodeByIndex 用）。
     /// </summary>
-    bool TryFindAdjacentSnake(out Vector2Int result)
+    bool TryFindBiteTargetOnCell(Vector2Int cell, out int nodeIndex)
     {
-        result = default;
-        bool found = false;
-        int bestDist = int.MaxValue;
-        Vector2Int reference = goalGrid.HasValue ? goalGrid.Value : core.CoreGrid;
+        nodeIndex = -1;
 
-        for (int i = 0; i < Dirs.Length; i++)
+        IReadOnlyList<SnakeNode> nodes = snake.Nodes;
+        if (nodes == null || nodes.Count == 0) return false;
+
+        Vector3 myPos = transform.position;
+        float reachSqr = biteReach * biteReach;
+
+        // 在节点里找"逻辑格 == cell"的那一节
+        for (int i = 0; i < nodes.Count; i++)
         {
-            Vector2Int c = currentGrid + Dirs[i];
-            if (!snake.Occupies(c)) continue;
+            SnakeNode node = nodes[i];
+            if (node == null || node.view == null) continue;
+            if (node.gridPos != cell) continue;   // 不是这一格，跳过
 
-            int dist = GridDist(c, reference);
-            if (dist < bestDist)
+            Vector3 p = node.view.transform.position;
+            float dx = p.x - myPos.x;
+            float dz = p.z - myPos.z;
+
+            if (dx * dx + dz * dz > reachSqr)
             {
-                bestDist = dist;
-                result = c;
-                found = true;
+                // 逻辑上是这格，但视觉上还没滑到够得着的范围 → 这一帧先不咬
+                // （下一帧它会更近，或者蛇会移走）
+                if (logAnimation)
+                {
+                    Debug.Log($"[啃咬] {name}: 目标格 {cell} 有蛇，但视觉距离 " +
+                              $"{Mathf.Sqrt(dx * dx + dz * dz):F2} > reach {biteReach:F2}，等待");
+                }
+                return false;
+            }
+
+            nodeIndex = i;
+            if (logAnimation)
+            {
+                Debug.Log($"[啃咬] {name}: 锁定格子 {cell} 上的节点 {i}，" +
+                          $"距离 {Mathf.Sqrt(dx * dx + dz * dz):F2}");
+            }
+            return true;
+        }
+
+        return false; // 这一格上找不到蛇节点（可能刚被咬断）
+    }
+
+    /// <summary>
+    /// 【V4 已不再使用，保留供兜底逻辑调用】找"视觉上紧贴着我"的那节蛇，返回它的节点索引。
+    /// </summary>
+    bool TryFindBiteTarget(out int nodeIndex)
+    {
+        nodeIndex = -1;
+
+        IReadOnlyList<SnakeNode> nodes = snake.Nodes;
+        if (nodes == null || nodes.Count == 0) return false;
+
+        Vector3 myPos = transform.position;
+        float reachSqr = biteReach * biteReach;
+
+        // 【选目标的判据：谁在我"朝向核心"的那一侧、且最挡路】
+        //
+        // 为什么要看方向，而不是单纯比距离：
+        //   敌人站在两节蛇的交界处时，两节的视觉距离几乎相同（实测 1.04 / 1.05），
+        //   光比距离必然抖动。而玩家心里的"面前那一节"是**朝核心方向的那一节** ——
+        //   所以这里把"到核心的方向"作为主轴：
+        //     · 投影 > 0 表示那节在敌人前方（朝核心一侧）
+        //     · 投影越大 = 越"在前面" = 越挡路
+        //   于是先按"前方程度"排序，前方程度接近时才比距离。
+        //
+        // 这样敌人在两节之间时，会稳定地选"更靠核心的那节"，和玩家直觉一致。
+        Vector3 toCore = grid.GridToWorld(core.CoreGrid) - myPos;
+        toCore.y = 0f;
+        Vector3 coreDir = toCore.sqrMagnitude > 0.0001f ? toCore.normalized : Vector3.forward;
+
+        float bestSqr = reachSqr;          // 当前最优的平方距离
+        float bestForward = float.MinValue; // 当前最优的"前方投影"
+        const float TieDistance = 0.15f;    // 距离差小于这个值视为"一样近"
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            SnakeNode node = nodes[i];
+            if (node == null || node.view == null) continue; // 没有视觉物体：跳过（理论上不会发生）
+
+            Vector3 p = node.view.transform.position;
+            // 只比较水平距离：方块和敌人可能有轻微高度差，带上 Y 会误判"太远"
+            float dx = p.x - myPos.x;
+            float dz = p.z - myPos.z;
+            float sqr = dx * dx + dz * dz;
+
+            if (sqr > reachSqr) continue; // 够不着，直接跳过
+
+            float dist = Mathf.Sqrt(sqr);
+
+            // 该节点在"朝核心方向"上的投影：越大 = 越在前面
+            float forwardAmount = dx * coreDir.x + dz * coreDir.z;
+
+            bool better;
+            if (nodeIndex < 0)
+            {
+                better = true;                                  // 第一个够得着的：先占位
+            }
+            else if (dist < Mathf.Sqrt(bestSqr) - TieDistance)
+            {
+                // 明显更近（差超过 0.15）：距离优先
+                // 为什么距离优先：如果有一节紧贴着我的脸，哪怕它不在正前方也该先咬它
+                better = true;
+            }
+            else if (dist <= Mathf.Sqrt(bestSqr) + TieDistance)
+            {
+                // 距离几乎相同（站在两节交界处）→ 选**更靠核心方向**的那节
+                better = forwardAmount > bestForward + 0.05f;
+            }
+            else
+            {
+                better = false;                                 // 明显更远：忽略
+            }
+
+            if (better)
+            {
+                bestSqr = Mathf.Min(bestSqr, sqr);
+                bestForward = forwardAmount;
+                nodeIndex = i;
             }
         }
-        return found;
+
+        // —— 临时诊断（排查完删）——
+        if (logAnimation)
+        {
+            if (nodeIndex >= 0)
+            {
+                Debug.Log($"[啃咬选目标] {name}: 选中节点 {nodeIndex}（共 {nodes.Count} 节），" +
+                          $"距离 {Mathf.Sqrt(bestSqr):F2}，reach {biteReach:F2}");
+            }
+            else
+            {
+                // 找不到时也要打印：区分"周围根本没有蛇"和"有蛇但都超出 biteReach"
+                float nearest = float.MaxValue;
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    if (nodes[i] == null || nodes[i].view == null) continue;
+                    Vector3 p = nodes[i].view.transform.position;
+                    float dx = p.x - myPos.x, dz = p.z - myPos.z;
+                    float d = Mathf.Sqrt(dx * dx + dz * dz);
+                    if (d < nearest) nearest = d;
+                }
+                Debug.Log($"[啃咬选目标] {name}: 没找到目标！最近蛇节距离 " +
+                          $"{(nearest > 1000f ? "无" : nearest.ToString("F2"))}，reach {biteReach:F2}");
+            }
+        }
+
+        return nodeIndex >= 0;
     }
 
     #endregion
@@ -645,6 +1147,9 @@ public class EnemyAI : MonoBehaviour
             RequestNext();
             return;
         }
+
+        // 攻击核心时面朝核心
+        FaceTowards(grid.GridToWorld(core.CoreGrid) - transform.position);
 
         actionTimer += Time.deltaTime;
         if (actionTimer >= coreAttackInterval)

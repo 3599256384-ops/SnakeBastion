@@ -3,6 +3,7 @@ using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.UI;   // CanvasScaler / GraphicRaycaster（创建 UI Canvas 时要用）
 
 /* =====================================================================
  * 开发辅助工具 SceneSetupTool（编辑器专用，不进入游戏包体）
@@ -371,6 +372,106 @@ public static class SceneSetupTool
                   $"{BigGroundScale}（{BigGroundScale * 10f:0.#}×{BigGroundScale * 10f:0.#}）、" +
                   $"能量球 {BigOrbCount} 个、相机最远 {BigCameraMaxDistance}。" +
                   "网格相位无需修改（59 与 29 同为奇数）。请按 Ctrl+S 保存场景（不满意可 Ctrl+Z 撤销）。");
+    }
+
+    [MenuItem(MenuRoot + "7. 创建炮塔卡片 UI（Canvas + 底部卡片栏）", false, 7)]
+    public static void CreateTurretCardUI()
+    {
+        if (!CheckEditable()) return;
+
+        // ① 先检查是否已经存在，避免重复创建（幂等）
+        //    注意要连**旧的 Canvas 和 EventSystem 一起清理**：
+        //    只删 TurretCardBar 的话，Canvas 会越点越多（踩过的坑：场景里出现两个 UI_Canvas）。
+        TurretCardBar existing = Object.FindObjectOfType<TurretCardBar>();
+        if (existing != null)
+        {
+            if (!EditorUtility.DisplayDialog("蛇阵围城",
+                "场景里已经有一个炮塔卡片栏了。\n要重新创建吗？（旧的 Canvas 和卡片会被清理）", "重建", "取消"))
+            {
+                return;
+            }
+
+            // 从卡片栏往上找它所属的 Canvas，整个删掉（连底下的旧卡片一起清）
+            Canvas oldCanvas = existing.GetComponentInParent<Canvas>();
+            if (oldCanvas != null)
+            {
+                Undo.DestroyObjectImmediate(oldCanvas.gameObject);
+            }
+            else
+            {
+                // 万一它没挂在 Canvas 下（手改过）：至少删掉自己
+                Undo.DestroyObjectImmediate(existing.gameObject);
+            }
+        }
+
+        // ①.5 再扫一遍场景，把**其它**残留的空 Canvas 也清掉
+        //      （处理"之前点过多次菜单、留下多个 UI_Canvas"这种历史情况）
+        Canvas[] allCanvases = Object.FindObjectsOfType<Canvas>();
+        for (int i = 0; i < allCanvases.Length; i++)
+        {
+            Canvas c = allCanvases[i];
+            if (c == null) continue;
+
+            // 只清理我们自己创建的那种（名字是 UI_Canvas 且底下没有卡片栏的）
+            if (c.gameObject.name == "UI_Canvas" && c.GetComponentInChildren<TurretCardBar>() == null)
+            {
+                Undo.DestroyObjectImmediate(c.gameObject);
+            }
+        }
+
+        // ② Canvas：所有 uGUI 元素都必须挂在 Canvas 下，否则不会被渲染
+        var canvasGO = new GameObject("UI_Canvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+        Undo.RegisterCreatedObjectUndo(canvasGO, "Create UI Canvas");
+
+        var canvas = canvasGO.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay; // 永远盖在 3D 画面上，不随相机移动
+
+        // CanvasScaler：让 UI 随分辨率等比缩放（这是 uGUI 相对 IMGUI 最大的便利）
+        var scaler = canvasGO.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+        scaler.matchWidthOrHeight = 0.5f; // 宽高各占一半权重，横竖屏都不会太失真
+
+        // ③ EventSystem：没有它，UI 的点击/悬停事件不会触发
+        //    （这是新手最常见的"UI 点了没反应"原因）
+        if (Object.FindObjectOfType<UnityEngine.EventSystems.EventSystem>() == null)
+        {
+            var esGO = new GameObject("EventSystem",
+                typeof(UnityEngine.EventSystems.EventSystem),
+                typeof(UnityEngine.EventSystems.StandaloneInputModule));
+            Undo.RegisterCreatedObjectUndo(esGO, "Create EventSystem");
+        }
+
+        // ④ 卡片栏根节点：挂在 Canvas 下，铺满整个屏幕（卡片自己用锚点定位）
+        var barGO = new GameObject("TurretCardBar", typeof(RectTransform));
+        Undo.RegisterCreatedObjectUndo(barGO, "Create TurretCardBar");
+        barGO.transform.SetParent(canvasGO.transform, false);
+
+        var barRt = barGO.GetComponent<RectTransform>();
+        barRt.anchorMin = Vector2.zero;
+        barRt.anchorMax = Vector2.one;
+        barRt.offsetMin = Vector2.zero;
+        barRt.offsetMax = Vector2.zero;
+
+        // ⑤ 挂脚本并接线
+        var bar = barGO.AddComponent<TurretCardBar>();
+        SnakeController snake = Object.FindObjectOfType<SnakeController>();
+        EnergyManager energy = Object.FindObjectOfType<EnergyManager>();
+
+        var so = new SerializedObject(bar);
+        SerializedProperty pSnake = so.FindProperty("snake");
+        SerializedProperty pEnergy = so.FindProperty("energy");
+        if (pSnake != null) pSnake.objectReferenceValue = snake;
+        if (pEnergy != null) pEnergy.objectReferenceValue = energy;
+        so.ApplyModifiedProperties();
+
+        MarkDirty(barGO);
+
+        Debug.Log("【蛇阵围城】炮塔卡片 UI 已创建：Canvas + EventSystem + 底部卡片栏（炮塔 3 能量 / 长身 1 能量）。" +
+                  "请按 Ctrl+S 保存场景，然后 Play 试试点击卡片。" +
+                  (snake == null ? " ⚠ 没找到 SnakeController，请手动给卡片栏的 snake 字段接线。" : "") +
+                  (energy == null ? " ⚠ 没找到 EnergyManager，卡片无法显示「能量不足」的灰态。" : ""));
     }
 
     [MenuItem(MenuRoot + "3. 修复 Pathfinding.cs 中文注释编码（BUG-002）", false, 3)]

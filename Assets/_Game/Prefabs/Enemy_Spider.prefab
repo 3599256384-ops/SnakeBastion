@@ -2182,7 +2182,7 @@ Animator:
   m_GameObject: {fileID: 8822613443442889393}
   m_Enabled: 1
   m_Avatar: {fileID: 0}
-  m_Controller: {fileID: 0}
+  m_Controller: {fileID: 9100000, guid: a24a439f52a58fb4a94ee3dea3a30c60, type: 2}
   m_CullingMode: 0
   m_UpdateMode: 0
   m_ApplyRootMotion: 0
@@ -2212,14 +2212,22 @@ MonoBehaviour:
   moveSpeed: 0.8
   repathInterval: 0.5
   viewHeight: 0
+  turnSpeed: 12
+  modelYawOffset: 0
+  animator: {fileID: 6965146179546060658}
+  movingParam: Moving
+  attackingParam: Attacking
+  logAnimation: 1
   maxHp: 8
   hitFlashColor: {r: 1, g: 1, b: 1, a: 1}
   hitFlashDuration: 0.1
   biteDamage: 0.5
   biteInterval: 1.5
+  biteReach: 1.2
+  biteReleaseDistance: 1.6
   coreDamage: 1
   coreAttackInterval: 1
-  detourTolerance: 2
+  detourTolerance: 0
   minBiteCommit: 1.5
   goalSwitchMargin: 2
 --- !u!1 &9069191037951564729

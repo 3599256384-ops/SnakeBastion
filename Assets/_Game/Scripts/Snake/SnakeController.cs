@@ -336,7 +336,10 @@ public class SnakeController : MonoBehaviour
     /// </summary>
     void ReadTurretInput()
     {
-        if (Input.GetKeyDown(KeyCode.E)) ToggleTurretEditMode();
+        // 【V5：E 键已移除】
+        //   现在只能用屏幕底部的炮塔卡片进入待命（见 TurretCardBar）。
+        //   为什么去掉键盘入口：两套入口会让"当前到底在不在待命"变得难以理解，
+        //   而且卡片已经可视化显示价格和可用状态，比记快捷键更友好。
 
         if (!turretEditMode)
         {
@@ -348,7 +351,16 @@ public class SnakeController : MonoBehaviour
 
         if (!Input.GetMouseButtonDown(0)) return;
 
-        // 一次 E 只换一次点击：点完立刻退出待命，无论有没有真的建成
+        // 点 UI 上时不要顺带在场景里建造。
+        // IsPointerOverGameObject 判断"鼠标是不是在某个 UI 元素上"——
+        // 没有这个判断的话，点底部卡片的同时也会触发"点场景建造"✗
+        if (UnityEngine.EventSystems.EventSystem.current != null &&
+            UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject())
+        {
+            return;
+        }
+
+        // 一次待命只换一次点击：点完立刻退出待命，无论有没有真的建成
         bool built = TryBuildTurretAtMouse();
         SetTurretEditMode(false, built);
     }
@@ -734,15 +746,45 @@ public class SnakeController : MonoBehaviour
     public bool IsTurretEditMode => turretEditMode;
 
     /// <summary>
-    /// 切换炮塔编辑“待命”状态（DEV-003），E 键调用。
-    /// 语义：**一次 E 只换一次左键点击** —— 点击后（无论建没建成、甚至点在空地）都会自动退出待命；
-    /// 想再建就再按一次 E。待命期间再按 E 也可以主动取消。
-    /// 这样做是因为建造有成本（默认 3 能量）：一次一换能保证每次花钱都对应一次明确的操作意图，
-    /// 不会出现“忘了自己还在编辑模式，随手一点就把能量花掉”。
+    /// 【V5 已不再被调用，保留不删】切换炮塔编辑待命。
+    ///
+    /// 历史：V3/V4 时 E 键调它进入待命。V5 改用底部炮塔卡片后，E 键入口已移除，
+    /// 现在进入/退出待命分别走 EnterTurretEditFromUI / ExitTurretEditFromUI。
+    ///
+    /// 保留它的原因：
+    ///   · 万一以后想加回键盘快捷键（比如数字键 1/2 选炮塔），可以直接复用；
+    ///   · 方便对照"切换语义"与"进入/退出语义"的差别（见下面 Enter 方法的注释）。
     /// </summary>
     public void ToggleTurretEditMode()
     {
         SetTurretEditMode(!turretEditMode, false);
+    }
+
+    /// <summary>建造炮塔要花多少能量（UI 显示价格、判断"买得起吗"时读它）。</summary>
+    public int TurretCost => Mathf.Max(1, turretCost);
+
+    /// <summary>长一节身体要花多少能量。</summary>
+    public int GrowCost => Mathf.Max(1, growCost);
+
+    /// <summary>
+    /// 【给 UI 卡片调用】进入炮塔编辑待命。
+    ///
+    /// 为什么要单独开一个方法，而不是让 UI 直接调 ToggleTurretEditMode：
+    ///   Toggle 是"切换"语义 —— 如果 UI 在已经待命时再调一次，会**取消**待命，
+    ///   而卡片的行为是"点它就进入待命"（重复点由 UI 自己处理成取消）。
+    ///   这样两边的语义不会互相干扰。
+    /// </summary>
+    public void EnterTurretEditFromUI()
+    {
+        if (turretEditMode) return;   // 已经在待命：什么都不做
+        SetTurretEditMode(true, false);
+    }
+
+    /// <summary>【给 UI 卡片调用】退出炮塔编辑待命（点空地、再点卡片、建成之后都会走这里）。</summary>
+    public void ExitTurretEditFromUI()
+    {
+        if (!turretEditMode) return;
+        SetTurretEditMode(false, false);
     }
 
     /// <summary>
@@ -945,6 +987,35 @@ public class SnakeController : MonoBehaviour
             if (nodes[i].gridPos == pos) return i;
         }
         return -1;//防御性编程，"敌人决定攻击某格" 和 "`DamageNodeAt` 真正结算 " 之间有时间差，这期间节点可能已经不存在了
+    }
+
+    /// <summary>
+    /// 对**指定索引**的蛇节点造成伤害（敌人啃蛇身时调用）。
+    ///
+    /// 【为什么需要这个重载，而不是只用 DamageNodeAt(格子)】
+    ///   蛇的方块是在格子之间**平滑滑行**的：任何时刻它的"逻辑格"已经走到下一格，
+    ///   而玩家看到的还在半路上。如果敌人按"逻辑格"选目标，
+    ///   就会出现"看着在啃面前这节，实际啃的是后面那节" ✗（和炮塔点选是同一个坑）。
+    ///   所以敌人应当先按**视觉位置**选中"我看到的那一节"，记住它的**索引**，
+    ///   然后每次啃咬都作用于这个索引 —— 这样不管蛇怎么滑，咬的永远是同一节。
+    ///
+    /// 索引越界（节点刚好被咬断）时返回 false，调用方据此重新选目标。
+    /// </summary>
+    public bool DamageNodeByIndex(int index, float damage)
+    {
+        if (index < 0 || index >= nodes.Count) return false; // 节点已被咬断：让调用方重新选
+
+        nodes[index].hp -= damage;
+        nodes[index].hitFlashTimer = hitFlashDuration;
+
+        if (nodes[index].hp <= 0f)
+        {
+            BreakAt(index);
+            return true;
+        }
+
+        RefreshAppearance();
+        return false;
     }
 
     /// <summary>
