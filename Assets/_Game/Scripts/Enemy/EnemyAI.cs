@@ -388,11 +388,11 @@ public class EnemyAI : MonoBehaviour
         return candidates[Random.Range(0, candidates.Count)];
     }
 
-    /// <summary>把一个边缘格加入候选（排除蛇身、核心、重复）。</summary>
+    /// <summary>把一个边缘格加入候选（排除蛇身、核心基地、重复）。</summary>
     void TryAddEdge(List<Vector2Int> list, Vector2Int c)
     {
         if (snake.Occupies(c)) return;
-        if (c == core.CoreGrid) return;
+        if (core.IsCoreCell(c)) return;   // 3×3 基地：任何一格都不能站
         if (!list.Contains(c)) list.Add(c);
     }
 
@@ -510,8 +510,10 @@ public class EnemyAI : MonoBehaviour
     /// </summary>
     void RequestNext()
     {
-        // ① 贴着核心：直接打（不管路线走没走完）
-        if (GridDist(currentGrid, core.CoreGrid) == 1)
+        // ① 贴着核心基地：直接打（不管路线走没走完）
+        //    注意用 IsAdjacentToCore 而不是 GridDist(...) == 1：
+        //    3×3 基地有 12 个外圈格，而"距中心格 1"只有 4 格，会漏判 ✗
+        if (core.IsAdjacentToCore(currentGrid))
         {
             EnterAttackCore();
             return;
@@ -521,15 +523,15 @@ public class EnemyAI : MonoBehaviour
         if (path.Count == 0 || pathIndex >= path.Count)
         {
             // 路线走完却还没到核心（理论上不该发生）：打核心或等待
-            if (GridDist(currentGrid, core.CoreGrid) == 1) { EnterAttackCore(); return; }
+            if (core.IsAdjacentToCore(currentGrid)) { EnterAttackCore(); return; }
             EnterWaiting();
             return;
         }
 
         Vector2Int nextCell = path[pathIndex];
 
-        // ③ 路线下一格是核心 → 打核心
-        if (nextCell == core.CoreGrid)
+        // ③ 路线下一格是核心基地 → 打核心
+        if (core.IsCoreCell(nextCell))
         {
             EnterAttackCore();
             return;
@@ -576,15 +578,15 @@ public class EnemyAI : MonoBehaviour
         pathIndex = 0;
         goalGrid = null;
 
-        // 收集"核心四邻中在地图内"的候选格
-        var candidates = new List<Vector2Int>(4);
-        for (int i = 0; i < Dirs.Length; i++)
-        {
-            Vector2Int c = core.CoreGrid + Dirs[i];
-            if (grid.IsInside(c)) candidates.Add(c);
-        }
+        // 收集候选目标格：基地外圈所有格（3×3 基地 = 16 个候选，而不是原来的 4 个）
+        //
+        // 【为什么从 4 个变成 16 个】
+        //   1×1 核心时，敌人只能从上下左右 4 个方向贴上来。
+        //   3×3 基地时，外圈是 5×5 的外框 = 16 格（含 4 个斜角）。
+        //   候选越多 → 每只敌人的进攻路线越分散 → 玩家必须"围一圈"而不是"堵一个点" ✓
+        var candidates = new List<Vector2Int>(core.GetAttackableCells());
 
-        if (candidates.Count == 0) return; // 核心贴边到没有邻格（理论上不可能）
+        if (candidates.Count == 0) return;
 
         // 随机打乱候选顺序，逐个尝试：找到第一条能走通的路就用它
         // （打乱而不是"随便挑一个然后失败就放弃"：避免随机到被围死的方向就原地不动）
@@ -689,10 +691,11 @@ public class EnemyAI : MonoBehaviour
         int bestLen = int.MaxValue;
         Vector2Int best = default;
 
-        for (int i = 0; i < Dirs.Length; i++)
+        // 遍历基地外圈所有格（3×3 基地 = 16 格），找最近的可达格
+        IReadOnlyList<Vector2Int> attackCells = core.GetAttackableCells();
+        for (int i = 0; i < attackCells.Count; i++)
         {
-            Vector2Int candidate = core.CoreGrid + Dirs[i];
-            if (!grid.IsInside(candidate)) continue; // 核心贴地图边时的越界保护
+            Vector2Int candidate = attackCells[i];
 
             // 距离图里查得到 = 可达；查不到 = 不可达（被蛇占 / 被围住）
             if (!dist.TryGetValue(candidate, out int len)) continue;
@@ -704,7 +707,7 @@ public class EnemyAI : MonoBehaviour
 
         if (bestLen == int.MaxValue)
         {
-            goalGrid = null; // 四个邻格全不可达 → 交给兜底逻辑
+            goalGrid = null; // 外圈全不可达 → 交给兜底逻辑
             return;
         }
 
@@ -733,7 +736,7 @@ public class EnemyAI : MonoBehaviour
     /// </summary>
     void DecideMeleeOrApproach()
     {
-        if (GridDist(currentGrid, core.CoreGrid) == 1) { EnterAttackCore(); return; }
+        if (core.IsAdjacentToCore(currentGrid)) { EnterAttackCore(); return; }
 
         // 用**视觉距离**选目标（不是逻辑格），见 TryFindBiteTarget 的注释
         if (TryFindBiteTarget(out biteTargetIndex)) { EnterBiteSnake(); return; }
@@ -747,8 +750,14 @@ public class EnemyAI : MonoBehaviour
     /// </summary>
     void LegacyRequestNext()
     {
+        // 旧兜底：目标是"中心格"（1×1 核心时代的写法）。
+        // 3×3 基地下中心格进不去，所以这里用一个可达的外圈格作目标更合理；
+        // 但本方法已废弃不调用，为了"逻辑上仍自洽"，取第一个外圈格。
+        IReadOnlyList<Vector2Int> attackCells = core.GetAttackableCells();
+        if (attackCells.Count == 0) { EnterWaiting(); return; }
+
         Vector2Int? next = Pathfinding.FindNextStep(
-            grid.Width, grid.Height, currentGrid, core.CoreGrid, IsBlocked);
+            grid.Width, grid.Height, currentGrid, attackCells[0], IsBlocked);
 
         if (!next.HasValue || next.Value == currentGrid)
         {
@@ -761,12 +770,12 @@ public class EnemyAI : MonoBehaviour
     }
 
     /// <summary>
-    /// 寻路用的障碍判定：蛇身占据的格子、以及核心格子，都不能进入。
+    /// 寻路用的障碍判定：蛇身占据的格子、以及核心基地的所有格子，都不能进入。
     /// 单独写成方法（而非每次写 lambda），可被多处复用、也少产生临时委托。
     /// </summary>
     bool IsBlocked(Vector2Int cell)
     {
-        return snake.Occupies(cell) || cell == core.CoreGrid;
+        return snake.Occupies(cell) || core.IsCoreCell(cell);
     }
 
     /// <summary>
@@ -780,7 +789,7 @@ public class EnemyAI : MonoBehaviour
     /// </summary>
     bool IsBlockedIgnoringSnake(Vector2Int cell)
     {
-        return cell == core.CoreGrid; // 核心格仍然不能进入（那是终点本身）
+        return core.IsCoreCell(cell); // 基地 9 格都不能进入（那是终点本身）
     }
 
     /// <summary>移动状态每帧：朝目标格滑动，到达后推进路线、求下一步。</summary>
@@ -881,7 +890,7 @@ public class EnemyAI : MonoBehaviour
     /// </summary>
     void DecodeBlocked()
     {
-        if (GridDist(currentGrid, core.CoreGrid) == 1)
+        if (core.IsAdjacentToCore(currentGrid))
         {
             EnterAttackCore();
             return;
@@ -1134,19 +1143,19 @@ public class EnemyAI : MonoBehaviour
         actionTimer = 0f;
     }
 
-    /// <summary>停在核心相邻格，每隔 coreAttackInterval 扣一次核心血量。</summary>
+    /// <summary>停在核心基地外圈，每隔 coreAttackInterval 扣一次核心血量。</summary>
     void TickAttackCore()
     {
         if (core.IsDead) return;
 
-        // 若不再贴着核心（极少数情况，核心位置变化）：重新评估
-        if (GridDist(currentGrid, core.CoreGrid) != 1)
+        // 若不再贴着基地（极少数情况，比如被推开了）：重新评估
+        if (!core.IsAdjacentToCore(currentGrid))
         {
             RequestNext();
             return;
         }
 
-        // 攻击核心时面朝核心
+        // 攻击核心时面朝基地中心
         FaceTowards(grid.GridToWorld(core.CoreGrid) - transform.position);
 
         actionTimer += Time.deltaTime;

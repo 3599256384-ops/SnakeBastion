@@ -531,7 +531,8 @@ public class SnakeController : MonoBehaviour
             return false;
         }
 
-        if (core != null && p == core.CoreGrid)
+        // 核心基地（3×3 = 9 格）都不能踩：蛇撞上去要受伤/眩晕
+        if (core != null && core.IsCoreCell(p))
         {
             reason = "核心";
             stunDuration = terrainStunDuration;
