@@ -9,6 +9,18 @@ public enum SnakeNodeType
 }
 
 /// <summary>
+/// 节点在蛇里的"角色"：决定用 头 / 身 / 尾 哪个模型预制体。
+/// 【为什么和 SnakeNodeType 分开】type 是玩法类型（普通/炮塔），
+///   role 是外形位置（头/身/尾），两者正交：炮塔节点也可以是身段 ✓
+/// </summary>
+public enum SnakeNodeRole
+{
+    Head,
+    Body,
+    Tail
+}
+
+/// <summary>
 /// 蛇身节点：纯逻辑数据，不继承 MonoBehaviour。
 /// 一个节点 = 一个逻辑格子坐标 + 一个 3D 视图物体。
 /// </summary>
@@ -34,6 +46,9 @@ public class SnakeNode
     // 冷却跟着节点走就不会出现“节点没了、字典里还留着一条记录”的泄漏。
     public float fireCooldown;
     [NonSerialized] public GameObject view;     // 对应的 3D 物体（不序列化）
+    // 当前外形角色（头/身/尾）。不序列化：每次运行由 SyncNodeModels 按索引重新计算。
+    // 存它是为了避免"每次集合变化都无脑重建所有 view" —— 角色没变的节点跳过即可 ✓
+    [NonSerialized] public SnakeNodeRole role = SnakeNodeRole.Body;
 
     public SnakeNode(Vector2Int pos, GameObject view,
                      SnakeNodeType type = SnakeNodeType.Normal, float hp = 3f)

@@ -38,9 +38,59 @@ public class SnakeController : MonoBehaviour
     [Header("依赖")]   // [Header] 让字段在 Inspector 面板里分组显示，纯展示用
     [SerializeField] GridManager grid;          // 引用场景里的网格管理器，用来做“格子<->世界坐标”转换
     [SerializeField] CoreManager core;          // 引用中央核心，蛇不能进入核心格
-    [SerializeField] GameObject nodePrefab;     // 蛇节点的视觉预制体（一个 Cube + URP Lit 材质）
-    [SerializeField] Transform bodyRoot;        // 所有蛇方块的父物体，用于层级整理；留空脚本会自动建一个
+    [SerializeField] GameObject nodePrefab;     // 【旧】方块节点预制体；useModelNodes = false 时使用
+    [SerializeField] Transform bodyRoot;        // 所有蛇节点的父物体，用于层级整理；留空脚本会自动建一个
     [SerializeField] EnergyManager energy;      // 能量账本：生长要从这里扣能量。留空则在 Start 自动在场景里找一个（见 Start）
+
+    [Header("机械蛇模型（平口切分段）")]
+    // 【为什么要三个预制体】蛇头/身/尾造型不同，而生长逻辑里
+    //   nodes[0] 永远是头、nodes.Last 永远是尾 —— 按索引选 prefab 即可 ✓
+    // 【为什么要单独开关】留一条回退到旧 Cube 的路：
+    //   模型出问题时把 useModelNodes 关掉，立刻回到纯色方块，方便对比排查。
+    [SerializeField] bool useModelNodes = true;
+    [SerializeField] GameObject headPrefab;
+    [SerializeField] GameObject bodyPrefab;
+    [SerializeField] GameObject tailPrefab;
+
+    // 模型离地高度（世界单位）：平口模型 pivot 在中心，抬高一点让它"坐"在地面上。
+    // 美术已在 prefab 里调好尺寸；这里只管高度，不动缩放 ✓
+    [SerializeField] float modelViewHeight = 0.4f;
+
+    // 模型朝向：模型蛇是长条形，必须跟着路径转弯；方块转不转都一样，所以旧逻辑没有这一步。
+    // 【关键】模型原始朝向沿 +X（平口切时长轴检测出来是 X）。
+    //   如果导入后实际朝向不同，改这里的 modelForwardOffset 即可，不用动模型文件 ✓
+    [SerializeField] float modelForwardOffset = 0f;
+
+    // 【头/尾各自额外的 Y 轴旋转】（度）
+    //   为什么需要：FlatSeg_00（头）与 FlatSeg_13（尾）切自长轴两端，
+    //   它们保留着原始朝向 —— 头脸朝 -X、尾尖朝 +X，方向本来相反。
+    //   上面统一让 +X 朝移动方向后，头尾会各自反 180° ✗
+    //   分别给一个偏移量即可校正，不用改模型文件 ✓
+    [SerializeField] float headYawOffset = 180f;
+    [SerializeField] float tailYawOffset = 0f;
+
+    // 【已废弃】转向平滑速度。
+    //   原意是用 Slerp 让朝向慢慢转过去求"柔和"，但实测会让蛇身/蛇尾**滞后于蛇头** ✗
+    //   现在改成"位置连续插值 + 中心差分 + 路径圆滑"的即时几何平滑，不再需要时间平滑。
+    //   保留不删：场景里可能存着旧值，删了会变成未知字段，也方便以后对比两种方案。
+#pragma warning disable 414
+    [SerializeField] float modelTurnSpeed = 6f;
+#pragma warning restore 414
+
+    // 【路径圆滑度】0~1：把每节位置往"前后两节中点"拉一点，直角折线变圆弧。
+    //   0 = 严格按格心（会看到折角）；越大越圆，但太大会让蛇身缩短/挤成一团。
+    [Range(0f, 1f)][SerializeField] float modelPathSmooth = 0.45f;
+
+    // 【身段沿长轴(X)的额外缩放】
+    //   平口段长度约 0.45（extent.x=0.225 的两倍），乘 prefab scale.x=2 后约 0.9，
+    //   比一格(1.0)略短 → 相邻段之间出现空隙 ✗
+    //   乘上这个系数把段"拉长"到正好贴住；1.0 = 不额外缩放。
+    [Range(0.8f, 2f)][SerializeField] float bodyLengthScale = 1.15f;
+
+    // 【身段沿"身体链"的靠拢量】0~1
+    //   转弯时把每节往前一节方向挪一点，让长条段彼此叠住、不露缝。
+    //   0 = 严格按格心（旧行为，转弯会散架）；1 = 最多挪半格。
+    [Range(0f, 1f)][SerializeField] float modelChainPull = 0.45f;
 
     [Header("移动参数")]
     [SerializeField] float moveInterval = 0.5f;     // 逻辑节拍：每隔多少秒走一格（0.5 = 每秒2格）
@@ -187,22 +237,99 @@ public class SnakeController : MonoBehaviour
             // 头在 head，身体依次向下排：即头在上方、身体向下排列，头朝向核心
             CreateNode(new Vector2Int(head.x, head.y - i));
         }
+        SyncNodeModels();   // 初始 3 节：第 0 个换成头模型、最后一个换成尾模型
         RefreshAppearance();
     }
 
     /// <summary>
-    /// 创建一个蛇节点：既生成 3D 方块(表现)，也保存逻辑数据。
-    /// 返回该节点，方便外部继续使用。
+    /// 创建一个蛇节点：既生成 3D 视觉物体(表现)，也保存逻辑数据。
+    /// 返回的节点追加到 nodes 末尾（旧行为完全保留）。
     /// </summary>
     SnakeNode CreateNode(Vector2Int pos)
     {
-        GameObject view = Instantiate(nodePrefab, bodyRoot); // 复制预制体，挂到父物体下
-        view.transform.localScale = Vector3.one * nodeScale; // 统一设置方块大小
-        view.transform.position = GridWorld(pos);            // 放到该格子对应的世界位置
-
+        GameObject view = CreateView(pos, SnakeNodeRole.Body);
         var node = new SnakeNode(pos, view, SnakeNodeType.Normal, normalNodeHp);
         nodes.Add(node);
         return node;
+    }
+
+    /// <summary>
+    /// 生成一个视觉物体。
+    ///
+    /// 【模型版 vs 旧 Cube 版的三点差异】（接入平口机械蛇时踩过的坑）
+    ///   ① 按角色选 prefab：头 / 身 / 尾各一个，不再是单一 Cube
+    ///   ② 【不覆盖 localScale】美术已经在 prefab 里把尺寸调好了，
+    ///      再乘 nodeScale=0.8 会把尺寸全打乱 ✗
+    ///   ③ 模型版不染色，见 RefreshAppearance 里的 useModelNodes 分支
+    ///
+    /// 【为什么留回退】把 useModelNodes 关掉，立刻回到原来的纯色方块，
+    ///   模型出问题时不用改代码就能对比排查 ✓
+    /// </summary>
+    GameObject CreateView(Vector2Int pos, SnakeNodeRole role)
+    {
+        GameObject prefab = nodePrefab;   // 兜底：旧 Cube
+        bool model = useModelNodes;
+
+        if (model)
+        {
+            prefab = role == SnakeNodeRole.Head ? headPrefab
+                   : role == SnakeNodeRole.Tail ? tailPrefab
+                   : bodyPrefab;
+            if (prefab == null) prefab = bodyPrefab;   // 缺哪个用身段兜底
+            if (prefab == null) { prefab = nodePrefab; model = false; }
+        }
+
+        GameObject view = Instantiate(prefab, bodyRoot);
+
+        if (!model)
+        {
+            // 旧行为：方块统一缩放
+            view.transform.localScale = Vector3.one * nodeScale;
+        }
+        else if (role == SnakeNodeRole.Body)
+        {
+            // 【把身段沿长轴(X)拉长，消除段间空隙】
+            //   只改 X：Y/Z 控制粗细，动了会变胖；X 才是"长度"方向 ✓
+            //   用 Vector3.Scale 保持 prefab 自带的 Y/Z 尺寸 ✓
+            Vector3 s = view.transform.localScale;
+            s.x *= bodyLengthScale;
+            view.transform.localScale = s;
+        }
+        // 头/尾：保留 prefab 自带的 localScale，绝不覆盖
+
+        view.transform.position = GridWorld(pos);
+        return view;
+    }
+
+    /// <summary>
+    /// 节点集合变化后（初始化 / 生长 / 断裂），把每个节点的视觉物体
+    /// 校正成它"当前角色"对应的 prefab。
+    ///
+    /// 【为什么必须做】生长是"插在尾之前"，被咬断是"删掉后半段"，
+    ///   都会让原本是身/尾的节点变成新的头或尾。只在创建时选一次角色会错 ✗
+    ///
+    /// 【实现】角色没变的节点不动；变了才销毁旧 view、按新角色重建，
+    ///   并把新 view 接回 node.view（逻辑数据 hp / 计时器全部保留）。
+    /// </summary>
+    void SyncNodeModels()
+    {
+        if (!useModelNodes) return;
+
+        int last = nodes.Count - 1;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            SnakeNode node = nodes[i];
+            SnakeNodeRole want = (i == 0) ? SnakeNodeRole.Head
+                              : (i == last) ? SnakeNodeRole.Tail
+                              : SnakeNodeRole.Body;
+
+            if (node.role == want && node.view != null) continue;   // 已是正确角色：跳过
+
+            // 换模型：位置和朝向先不设，UpdateViews 下一帧会按 fromGridPos 插值摆好
+            if (node.view != null) Destroy(node.view);
+            node.view = CreateView(node.gridPos, want);
+            node.role = want;
+        }
     }
 
     #endregion
@@ -593,9 +720,8 @@ public class SnakeController : MonoBehaviour
             nodes[0].gridPos = newHead; // 蛇头进入新格
 
             // 创建新普通节，插到尾节点之前（index = lastIndex）
-            GameObject view = Instantiate(nodePrefab, bodyRoot);
-            view.transform.localScale = Vector3.one * nodeScale;
-            view.transform.position = GridWorld(newBodyPos);
+            // 用 CreateView 统一走模型/方块两套逻辑（旧代码直接 Instantiate(nodePrefab) 会绕过模型）
+            GameObject view = CreateView(newBodyPos, SnakeNodeRole.Body);
             nodes.Insert(lastIndex, new SnakeNode(newBodyPos, view, SnakeNodeType.Normal, normalNodeHp));
         }
         else
@@ -610,6 +736,7 @@ public class SnakeController : MonoBehaviour
 
         // 新的一拍开始：表现层插值计时归零，方块从各自的 fromGridPos 匀速滑向新的 gridPos
         viewTimer = 0f;
+        SyncNodeModels();   // 生长会插入新节点 → 头/尾角色可能变化，校正模型
         RefreshAppearance();
     }
 
@@ -633,19 +760,139 @@ public class SnakeController : MonoBehaviour
         // p = 这一拍走了多少：0 = 刚起步（在上一格），1 = 正好该到下一格
         float p = moveInterval > 0.0001f ? Mathf.Clamp01(viewTimer / moveInterval) : 1f;
 
+        // 【第一遍：算出每节"原始"插值位置】
+        //   先全部算完再统一平滑 —— 不能边算边改，否则后面的节读到的是已改过的值，
+        //   平滑会顺着链累积放大，蛇会越缩越短 ✗
+        EnsureRawPosBuffer(nodes.Count);
         for (int i = 0; i < nodes.Count; i++)
         {
-            Vector3 from = GridWorld(nodes[i].fromGridPos); // 这一拍的起点（上一格）
-            Vector3 to = GridWorld(nodes[i].gridPos);       // 这一拍的终点（当前格）
-            nodes[i].view.transform.position = Vector3.Lerp(from, to, p);
+            Vector3 from = GridWorld(nodes[i].fromGridPos);
+            Vector3 to = GridWorld(nodes[i].gridPos);
+            Vector3 pos = Vector3.Lerp(from, to, p);
+
+            // 沿"身体链"往前一节靠拢一点，压住转弯外侧的缝
+            if (useModelNodes && i > 0 && modelChainPull > 0f)
+            {
+                Vector3 prevFrom = GridWorld(nodes[i - 1].fromGridPos);
+                Vector3 prevTo = GridWorld(nodes[i - 1].gridPos);
+                Vector3 prevPos = Vector3.Lerp(prevFrom, prevTo, p);
+
+                Vector3 chain = prevPos - pos;
+                chain.y = 0f;
+                if (chain.sqrMagnitude > 0.0001f)
+                {
+                    float maxPull = grid.CellSize * 0.5f * modelChainPull;
+                    pos += Vector3.ClampMagnitude(chain, maxPull);
+                }
+            }
+
+            rawPos[i] = pos;
+        }
+
+        // 【第二遍：把折线的尖角"拉圆"，然后写入 transform】
+        //   转弯时相邻三节构成直角，中间那节的位置往"前后两节的中点"靠一点点，
+        //   直角就变成小圆弧 —— 这是让分节蛇看起来连贯的关键一步 ✓
+        //   modelPathSmooth = 0 时完全按原格心（旧行为，会看到折角）
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            Vector3 pos = rawPos[i];
+            if (useModelNodes && modelPathSmooth > 0f && i > 0 && i < nodes.Count - 1)
+            {
+                Vector3 mid = (rawPos[i - 1] + rawPos[i + 1]) * 0.5f;
+                pos = Vector3.Lerp(pos, mid, modelPathSmooth);
+            }
+            nodes[i].view.transform.position = pos;
+        }
+
+        // 【模型版：让长条形模型跟着路径转弯】
+        if (useModelNodes) UpdateModelRotations();
+    }
+
+    // 复用的位置缓冲：每帧重写，不产生 GC（List<T> 只在节点数变化时扩容）
+    readonly List<Vector3> rawPos = new List<Vector3>();
+    void EnsureRawPosBuffer(int n)
+    {
+        while (rawPos.Count < n) rawPos.Add(Vector3.zero);
+        // 不主动 RemoveRange：节点变少时多出来的槽位不会被读到，下次变多直接复用 ✓
+    }
+
+    /// <summary>按蛇身链给每个模型算朝向（仅模型版调用）。</summary>
+    void UpdateModelRotations()
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            SnakeNode node = nodes[i];
+            if (node.view == null) continue;
+
+            // 【中心差分算朝向】用"前一节 → 后一节"的方向，而不是"自己 → 前一节" ✗
+            //   为什么：直角转弯时，若用相邻两节方向，中间节会硬折 90°；
+            //   用前后两节的中点方向，等于给折线做了一次"切线平均"，
+            //   直角被摊成两个 45°，视觉上就是圆滑过渡 ✓
+            //   这是让分节模型看起来连贯的关键技巧。
+            Vector3 dir;
+            Vector3 mine = node.view.transform.position;
+
+            if (i == 0)
+            {
+                // 头：朝前一节（i=1）的方向；只有 1 节时用本拍移动方向兜底
+                if (nodes.Count > 1)
+                {
+                    dir = nodes[0].view.transform.position - nodes[1].view.transform.position;
+                }
+                else
+                {
+                    dir = grid.GridToWorld(node.gridPos) - grid.GridToWorld(node.fromGridPos);
+                }
+            }
+            else if (i == nodes.Count - 1)
+            {
+                // 尾：朝前一节（更靠头）
+                dir = nodes[i - 1].view.transform.position - mine;
+            }
+            else
+            {
+                // 中段：中心差分（前一节 − 后一节）
+                dir = nodes[i - 1].view.transform.position - nodes[i + 1].view.transform.position;
+            }
+
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.0001f) continue;   // 原地不动：保留上一帧朝向
+
+            Quaternion look = Quaternion.LookRotation(dir.normalized, Vector3.up);
+
+            // 模型原始朝向沿 +X，Quaternion.LookRotation 默认让 +Z 指向 dir，
+            //   所以先转 -90°(Y) 把 +X 掰到 +Z，再叠加各角色偏移供美术微调 ✓
+            float yaw = modelForwardOffset;
+            if (node.role == SnakeNodeRole.Head) yaw += headYawOffset;
+            else if (node.role == SnakeNodeRole.Tail) yaw += tailYawOffset;
+
+            Quaternion fix = Quaternion.Euler(0f, -90f + yaw, 0f);
+
+            // 【立即跟随，不做 Slerp 平滑】
+            //
+            //   【为什么去掉 Slerp】（上一版踩的坑）
+            //     之前用 Quaternion.Slerp 让朝向"慢慢转过去"，还把速度调慢求柔和，
+            //     结果蛇身、蛇尾**滞后于蛇头** —— 头已经转完了，后面还在慢慢追 ✗
+            //     玩家要的是"头一转，全身立刻跟上"，不是拖泥带水。
+            //
+            //   【那平滑从哪来？】来自"空间"，不是"时间"：
+            //     · 每节位置是连续插值的（Lerp(from,to,p)），整条蛇同一拍同步推进
+            //     · 朝向用中心差分（前一节 − 后一节），算出的方向随位置连续变化
+            //     · modelPathSmooth 把折线拉成圆弧
+            //   三者都是**当帧即时生效**的几何圆角，所以既圆滑、又零延迟 ✓
+            //   再叠 Slerp 只会引入时间滞后，是多余且有害的 ✗
+            node.view.transform.rotation = look * fix;
         }
     }
 
     /// <summary>
-    /// 格子 -> 世界位置，并把方块抬高半个身位使其“坐”在地面上。
-    /// 这里复用 GridManager 的转换，再补一个高度（方块中心在半高处）。
+    /// 格子 -> 世界位置，并把物体抬高使其"坐"在地面上。
+    /// 【模型版为什么单独一个高度】旧 Cube 用 nodeScale*0.5 正好半身位；
+    ///   平口模型的 prefab 尺寸是美术调好的（约 1 格），再用 0.8*0.5 会略低。
+    ///   给个独立参数，方便在 Inspector 里微调，不用改模型 ✓
     /// </summary>
-    Vector3 GridWorld(Vector2Int p) => grid.GridToWorld(p) + Vector3.up * (nodeScale * 0.5f);
+    float ViewHeight => useModelNodes ? modelViewHeight : nodeScale * 0.5f;
+    Vector3 GridWorld(Vector2Int p) => grid.GridToWorld(p) + Vector3.up * ViewHeight;
 
     /// <summary>
     /// 按“角色 + 状态”刷新每个方块的颜色。
@@ -659,6 +906,15 @@ public class SnakeController : MonoBehaviour
     /// </summary>
     void RefreshAppearance()
     {
+        // 【模型版完全不染色】
+        //   旧逻辑给每个方块套 MaterialPropertyBlock 覆盖 _BaseColor（头绿/身青/炮塔金）。
+        //   平口机械蛇用的是贴图材质（glTF 的 baseColorFactor + 5 张纹理），
+        //   一旦被 MPB 覆盖，贴图颜色会被冲成纯色、而且不同 shader 只认不同属性名，
+        //   会出现"有的变有的没变"的花色错乱 ✗
+        //   所以模型版直接跳过整套染色，让蛇显示模型本色 ✓
+        //   受击/眩晕/炮塔等状态提示以后改用发光或图标，不在这套里做。
+        if (useModelNodes) return;
+
         for (int i = 0; i < nodes.Count; i++)
         {
             SnakeNode node = nodes[i];
@@ -1055,6 +1311,7 @@ public class SnakeController : MonoBehaviour
             if (nodes[i].view != null) Destroy(nodes[i].view);
             nodes.RemoveAt(i);
         }
+        SyncNodeModels();   // 尾巴被咬掉后，新的最后一节要换成尾模型
         RefreshAppearance();
 
         // 保护：从头断（蛇头被毁）或长度耗尽，蛇已不存在。
