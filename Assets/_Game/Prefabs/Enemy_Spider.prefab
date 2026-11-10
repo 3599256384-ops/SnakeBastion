@@ -2223,7 +2223,7 @@ MonoBehaviour:
   hitFlashDuration: 0.1
   biteDamage: 0.5
   biteInterval: 1.5
-  biteReach: 1.2
+  biteReach: 1.55
   biteReleaseDistance: 1.6
   coreDamage: 1
   coreAttackInterval: 1

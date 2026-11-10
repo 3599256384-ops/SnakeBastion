@@ -92,6 +92,85 @@ public class SnakeController : MonoBehaviour
     //   0 = 严格按格心（旧行为，转弯会散架）；1 = 最多挪半格。
     [Range(0f, 1f)][SerializeField] float modelChainPull = 0.45f;
 
+    [Header("关节连接器（盖住转弯缝隙）")]
+    // 【为什么需要】每节模型是刚性长条，转弯时外侧必然张开楔形缝 —— 这是几何问题，
+    //   调朝向参数补不平。在每两节之间塞一个关节零件，把缝盖住 ✓
+    //   而且机械蛇本来就该有关节，更有机械感。
+    [SerializeField] bool useJoints = true;
+    // 关节预制体（美术调好尺寸的 pipe_straight 包装）
+    // 【为什么用 prefab 而不是代码生成】缩放/朝向这类场景信息必须存在 prefab 里，
+    //   代码生成每次都要重算，而且美术调好的值没法保存 ✗
+    [SerializeField] GameObject jointPrefab;
+    // 关节离地高度：让零件贴在蛇身中轴线上（美术调到 0.2）
+    [SerializeField] float jointHeight = 0.2f;
+    // 关节朝向微调（度）：pipe_straight 的长轴方向取决于模型本身，
+    // 如果摆出来是"横着"的，把这个值改成 90 或 -90 即可 ✓
+    [SerializeField] float jointYawOffset = 0f;
+
+    [Header("自由移动（蛇蛇大作战式）")]
+    // 【为什么加这套】格子接力移动每拍瞬间跳 90°，长条形分节模型必然在转角裂开：
+    //   外侧张开、内侧重叠，任何朝向参数都补不平 ✗
+    //   改成"蛇头连续移动 + 身体沿轨迹采样"后，蛇身是一条连续曲线，段与段天然贴合 ✓
+    //
+    // 【关键设计：格子没有废弃】
+    //   每帧把身体各采样点的世界坐标反推成格子，写回 node.gridPos。
+    //   于是 snake.Occupies(cell) / node.gridPos / 敌人 BFS / 炮塔目标 全部照常工作，
+    //   只有"蛇怎么动、身体怎么摆"换成了连续模型 ✓
+    [SerializeField] bool useFreeMovement = true;
+
+    // 关掉自由移动时，回退到原来的格子接力（留一条退路，出问题一个开关切回去）
+    // 【移动速度为什么调小】转向慢 + 速度快 = 转弯半径大，身体要走一段长弧，
+    //   节与节的切向差会被放大。速度慢下来，同样的转速下弧更短、更贴合 ✓
+    [SerializeField] float moveSpeed = 1.6f;            // 前进速度（世界单位/秒，1 格 = 1 单位）
+
+    // 【蛇头转向速度】（度/秒）—— 这是"整体慢"的关键参数。
+    //   越小转得越慢、轨迹越平缓、身体越不容易裂；但太小会跟不上操作。
+    //   【调参方向】如果还看到裂 → 调小（120 → 90）；如果觉得转向太迟钝 → 调大（180）
+    [SerializeField] float headTurnSpeed = 150f;
+
+    // 【已废弃】模型每节的旋转平滑速度。
+    //   上一版给每节加 Slerp 平滑，结果蛇头转完身体还在追 → 角度差拉大 → 反而更裂 ✗
+    //   正确做法是"平滑做在路径上（headTurnSpeed），每节瞬时对齐切线"。
+    //   保留不删：场景里存着旧值，也方便以后对比两种方案。
+#pragma warning disable 414
+    [SerializeField] float turnModelSmooth = 12f;
+#pragma warning restore 414
+
+    // 【已废弃】转向输入平滑系数。
+    //   原方案是"左右转向的角速度"，需要把键盘 -1/0/1 平滑成模拟量。
+    //   现在改成 WASD 直接给目标方向（八方向），用 RotateTowards 限制转速，不再需要它。
+    //   保留不删：场景里可能存着旧值，也方便以后想回退到"坦克式左右转"时直接用。
+#pragma warning disable 414
+    [SerializeField] float turnInputSmooth = 10f;
+#pragma warning restore 414
+    [SerializeField] float bodySpacing = 1.0f;         // 身体每节间距（世界单位）：= 1 格
+    // 【身体跟随强度】越大贴得越紧。
+    //   100 = 几乎零延迟，但蛇短时整条像一根直线（没有弯曲感）✗
+    //   35  = 留一点自然拖尾，转弯能看出蛇形 ✓（本次按玩家反馈调低）
+    //   可在 Inspector 里慢慢试：越小越软，10 以下会明显拖沓。
+    [SerializeField] float bodyFollowSharpness = 35f;
+
+    [Header("生长动画（新节慢慢拉长）")]
+    // 【为什么需要】旧逻辑是 CreateNode 后新节立刻以全尺寸出现 → "啪"地多一节，很突兀 ✗
+    //   改成：新节从"几乎为 0 的缩放"在 growAnimDuration 秒内长到正常尺寸，
+    //   视觉上就是身体末端慢慢被拉长出来 ✓
+    [SerializeField] float growAnimDuration = 0.35f;
+    // 起始缩放比例：0 = 完全看不见（推荐），0.3 = 从一个小节开始冒出来
+    [Range(0f, 1f)][SerializeField] float growStartScale = 0.05f;
+    // 是否也缩放 Y/Z（粗细）。关掉则只沿长轴拉长，粗细不变，更像"抽长"而不是"胀大"
+    [SerializeField] bool growAnimateThickness = false;
+
+    [SerializeField] float trailMemory = 6f;           // 轨迹只保留"够身体用 + 这么多余量"的长度
+    // 自碰撞豁免：蛇头身后这么多节不参与自碰撞判定。
+    //   为什么需要：自由移动时头紧贴自己身体转弯，按格判会立刻撞到自己 ✗
+    [SerializeField] int selfCollisionSkip = 3;
+
+    // 【碰撞半径】（世界单位）：蛇头和敌人各用一个圆来做碰撞。
+    //   为什么用圆而不是格子：连续、无抖动，斜着贴边滑行也顺滑 ✓
+    //   0.42 ≈ 半个格子略小，这样视觉上"刚好贴上"才判定碰撞，不会看着还差一点就撞了
+    [SerializeField] float headRadius = 0.42f;
+    [SerializeField] float enemyRadius = 0.35f;
+
     [Header("移动参数")]
     [SerializeField] float moveInterval = 0.5f;     // 逻辑节拍：每隔多少秒走一格（0.5 = 每秒2格）
     [SerializeField] float nodeScale = 0.8f;        // 每个方块的世界尺寸；0.8 < 1，相邻方块间留一点缝，看得清节
@@ -155,10 +234,10 @@ public class SnakeController : MonoBehaviour
     // 为什么需要：敌人啃断一节要 9 秒，如果画面上毫无提示，玩家看不出“墙正在被啃”，
     // 也就无法决定是去救还是弃守 —— 逻辑状态必须让玩家看得见。
     [SerializeField] Color damagedNodeColor = new Color(0.55f, 0.18f, 0.12f);
-    // 被咬到的那一瞬间整节闪一下的颜色（受击闪白），让“正在被啃”这件事即时可见
+    // 被咬到的那一瞬间整节闪一下的颜色（受击闪红），让"正在被啃"这件事即时可见
     [SerializeField] Color hitFlashColor = Color.white;
-    // 闪白持续时长（秒）。0.1~0.15 比较合适：太短看不见，太长会一直白着、反而看不出血量多少
-    [SerializeField] float hitFlashDuration = 0.12f;
+    // 闪红持续时长（秒）。0.2 左右：原来的 0.12 太短，贴图模型上几乎捕捉不到 ✗
+    [SerializeField] float hitFlashDuration = 0.22f;
 
     /// <summary>一条被缓冲的转向指令：方向 + 按下的时间戳</summary>
     struct BufferedInput
@@ -183,10 +262,70 @@ public class SnakeController : MonoBehaviour
     bool turretEditMode;                 // 炮塔编辑“待命”状态（E 键）；待命期间点一次左键即消费掉（成败都会退出）
     int hoverNodeIndex = -1;             // 鼠标当前指着、且“真能建造”的节点索引（-1 = 没有）；用于悬停高亮
 
+    // 【是否还有尾巴】
+    //   尾巴被敌人咬断后设为 false：此时最后一节保持"身段"模型，不再强行补一个尾巴 ✗
+    //   （旧行为是 SyncNodeModels 永远把最后一节改成尾巴 → 尾巴"又接回去了"）
+    //   下次生长时，新长的那一节直接作为尾巴，hasTail 恢复 true ✓
+    //   只有"只剩蛇头"才算失败，没有尾巴但还有身段可以正常游戏。
+    bool hasTail = true;
+
+    // ===== 自由移动的运行时状态 =====
+    Vector3 headWorld;                  // 蛇头当前世界位置（y = 离地高度）
+    Vector2 moveInput;                  // 平滑后的移动输入（-1..1 的二维向量，八方向）
+    Vector3 moveDirSmooth;              // 平滑后的朝向单位向量（世界 XZ 平面）
+    // 蛇头轨迹（索引 0 = 最新）。存的是"头走过的点"，身体各节按弧长在这条线上采样。
+    // 【为什么用轨迹而不是"每节跟着前一节"】跟着前一节会累积误差、转弯半径不一致，越靠后越歪 ✗
+    //   轨迹采样是"按固定弧长取点"，所以不管怎么转，每节间距恒定、蛇身长度稳定 ✓
+    readonly List<Vector3> trail = new List<Vector3>();
+    // 关节物体列表（索引与 nodes 对应；index 0 = 头，没有关节所以是 null）
+    // 【为什么单独存】关节不再挂在蛇身节点下（避免受父级缩放影响），
+    //   所以必须自己记引用，才能在 ApplyNodeTransforms 里逐帧摆放 ✓
+    readonly List<GameObject> joints = new List<GameObject>();
+    float trailTotalLength;             // trail 相邻点累计的总弧长（用于判断要不要裁剪）
+    bool freeMoveInitialized;           // 首次进入自由移动时，用当前格心初始化头位置/朝向
+
     // 着色器属性 ID。材质里“基础颜色”属性名是 "_BaseColor"；
     // 用 PropertyToID 预先换成整数 ID，比每次传字符串更快（热路径优化小习惯）。
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+
+    // 颜色属性名的候选集合：不同来源的模型用不同 shader，属性名不一样。
+    //   · URP Lit（fbx 导入）        → _BaseColor
+    //   · glTF/PbrMetallicRoughness  → baseColorFactor
+    //   · Built-in Standard          → _Color
+    // 只设 _BaseColor 的话，glb 模型（机械蛇）**完全不会闪红** ✗
+    // 不相干的 shader 会忽略不认识的属性，所以全设一遍没有副作用 ✓
+    static readonly int[] ColorPropertyIds =
+    {
+        Shader.PropertyToID("_BaseColor"),
+        Shader.PropertyToID("baseColorFactor"),
+        Shader.PropertyToID("_Color"),
+    };
+
     MaterialPropertyBlock mpb;   // 用来在“不复制材质”的前提下改单个方块颜色，见 RefreshAppearance
+
+    // 闪红用的纯色覆盖材质（全局共享一份，懒创建）。
+    // 【为什么要它】glTF 贴图材质用 MPB 改颜色是乘性的，偏暗金属贴上红色几乎看不出来 ✗
+    //   换成一个不吃贴图的纯色 Unlit 材质，闪红才明显可见 ✓
+    static Material flashMaterial;
+
+    /// <summary>取（必要时创建）闪红覆盖材质。用 URP Unlit，找不到就退回 Standard。</summary>
+    Material GetFlashMaterial()
+    {
+        if (flashMaterial != null) return flashMaterial;
+
+        Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
+        if (sh == null) sh = Shader.Find("Unlit/Color");
+        if (sh == null) sh = Shader.Find("Standard");
+
+        flashMaterial = new Material(sh) { name = "SnakeHitFlash" };
+
+        // 常见颜色属性都设一遍，保证不同 shader 下都能显示红色
+        flashMaterial.SetColor("_BaseColor", hitFlashColor);
+        flashMaterial.SetColor("_Color", hitFlashColor);
+        flashMaterial.SetColor("baseColorFactor", hitFlashColor);
+
+        return flashMaterial;
+    }
 
     #region 初始化（引擎在游戏开始时自动调用一次）
 
@@ -244,11 +383,22 @@ public class SnakeController : MonoBehaviour
     /// <summary>
     /// 创建一个蛇节点：既生成 3D 视觉物体(表现)，也保存逻辑数据。
     /// 返回的节点追加到 nodes 末尾（旧行为完全保留）。
+    ///
+    /// animate：是否播放"慢慢拉长"的生长动画。
+    ///   · 初始化 / 被咬断后重建角色 → false（不需要凭空长出来）
+    ///   · 玩家花能量长一节     → true（要从 0 缩放到全尺寸）
     /// </summary>
-    SnakeNode CreateNode(Vector2Int pos)
+    SnakeNode CreateNode(Vector2Int pos, bool animate = false)
     {
         GameObject view = CreateView(pos, SnakeNodeRole.Body);
         var node = new SnakeNode(pos, view, SnakeNodeType.Normal, normalNodeHp);
+
+        // 记下"长成后的缩放"：生长动画每帧在这上面乘进度系数。
+        // 【为什么现在记】CreateView 里已经把 bodyLengthScale 等尺寸调好了，
+        //   此刻的 localScale 就是最终目标值 ✓
+        node.baseScale = view.transform.localScale;
+        node.growT = animate ? 0f : 1f;
+
         nodes.Add(node);
         return node;
     }
@@ -297,6 +447,12 @@ public class SnakeController : MonoBehaviour
         }
         // 头/尾：保留 prefab 自带的 localScale，绝不覆盖
 
+        // ---- 关节连接器 ----
+        // 【注意】关节**不在这里创建**，统一由 EnsureJoints() 管理。
+        //   原因：CreateView 只在"角色变化"时调用，而关节需要"每个非头节点都有一个"，
+        //   两者时机不同。放在这里会导致角色没变的节点永远没有关节 ✗
+        //   关节是 bodyRoot 下的独立物体（不挂在 view 下），避免受蛇身节点缩放影响 ✓
+
         view.transform.position = GridWorld(pos);
         return view;
     }
@@ -315,20 +471,99 @@ public class SnakeController : MonoBehaviour
     {
         if (!useModelNodes) return;
 
+        // 【先把所有旧关节清掉，再重建】
+        //   因为 CreateView 里会给非头节点新建关节，如果不清旧的就每同步一次多一批 ✗
+        ClearJoints();
+
         int last = nodes.Count - 1;
         for (int i = 0; i < nodes.Count; i++)
         {
             SnakeNode node = nodes[i];
+
+            // 【没有尾巴时，最后一节仍是身段】
+            //   旧逻辑无条件把 i==last 设为 Tail，于是尾巴被咬掉后
+            //   "新的最后一节"立刻又变成尾巴 → 视觉上尾巴重新接上了 ✗
+            //   现在只有 hasTail=true 才允许出现尾巴 ✓
             SnakeNodeRole want = (i == 0) ? SnakeNodeRole.Head
-                              : (i == last) ? SnakeNodeRole.Tail
+                              : (i == last && hasTail) ? SnakeNodeRole.Tail
                               : SnakeNodeRole.Body;
 
             if (node.role == want && node.view != null) continue;   // 已是正确角色：跳过
 
             // 换模型：位置和朝向先不设，UpdateViews 下一帧会按 fromGridPos 插值摆好
-            if (node.view != null) Destroy(node.view);
+            if (node.view != null)
+            {
+                // 【换 view 前先把材质恢复】如果这节正在闪红，sharedMaterial 已被换成纯红，
+                //   不恢复就销毁，下一帧 RefreshAppearance 会拿 flashOriginalMat 往新 view 上套，
+                //   而那记的是旧 view 的材质 → 颜色错乱 ✗
+                if (node.flashOriginalMat != null)
+                {
+                    Renderer oldR = node.view.GetComponent<Renderer>();
+                    if (oldR != null) oldR.sharedMaterial = node.flashOriginalMat;
+                    node.flashOriginalMat = null;
+                }
+                Destroy(node.view);
+            }
             node.view = CreateView(node.gridPos, want);
             node.role = want;
+
+            // 【同步缩放基准】换了角色 prefab，尺寸可能不同（头/身/尾各自调过），
+            //   生长动画的目标缩放必须跟着更新，否则新节点会停在旧尺寸 ✗
+            //   注意：只在角色真的变了时执行（上面 continue 跳过的不受影响）。
+            node.baseScale = node.view.transform.localScale;
+        }
+
+        // 角色都没变的节点也要补关节（上面 continue 跳过了它们的 CreateView）
+        EnsureJoints();
+    }
+
+    /// <summary>销毁所有关节物体并清空列表。</summary>
+    void ClearJoints()
+    {
+        for (int i = 0; i < joints.Count; i++)
+        {
+            if (joints[i] != null) Destroy(joints[i]);
+        }
+        joints.Clear();
+    }
+
+    /// <summary>
+    /// 确保每两节之间都有对应关节；缺的补上。
+    ///
+    /// 【关节索引语义（本次修正）】
+    ///   joints[i] = 连接 **节点 i 与节点 i+1** 的那个关节。
+    ///   所以关节数量 = nodes.Count - 1，索引 0..Count-2。
+    ///   ★ joints[0] 就是"蛇头(0) 与 第一节(1)"之间的关节 —— 上一版从 i=1 开始建，
+    ///     把 joints[0] 留空了，于是头与第一节之间永远没有连接 ✗（玩家反馈的问题）
+    ///
+    /// 【为什么要单独做】SyncNodeModels 里角色没变的节点会 continue 跳过 CreateView，
+    ///   那些节点就不会建关节 —— 如果之前 ClearJoints 清掉了，它们就永远没有关节 ✗
+    /// </summary>
+    void EnsureJoints()
+    {
+        if (!useModelNodes || !useJoints || jointPrefab == null) return;
+
+        // 目标数量 = 节点数 - 1（每两节之间一个）
+        int need = Mathf.Max(0, nodes.Count - 1);
+
+        // 多了就删掉尾部多余的（被咬断时节点减少）
+        while (joints.Count > need)
+        {
+            int last = joints.Count - 1;
+            if (joints[last] != null) Destroy(joints[last]);
+            joints.RemoveAt(last);
+        }
+
+        // 少了就补
+        while (joints.Count < need) joints.Add(null);
+
+        for (int i = 0; i < need; i++)
+        {
+            if (joints[i] != null) continue;
+
+            GameObject jointGO = Instantiate(jointPrefab, bodyRoot);
+            jointGO.name = "Joint";
+            joints[i] = jointGO;
         }
     }
 
@@ -356,38 +591,36 @@ public class SnakeController : MonoBehaviour
             }
         }
 
-        // 2) 逻辑节拍：游戏启动后，累计时间，每隔 moveInterval 走一格
-        if (gameStarted || !waitForFirstInput)
+        // 2) 移动与表现
+        if (useFreeMovement)
         {
-            // 驻守（Shift）与眩晕（撞到敌人）都会让这一拍完全不推进：
-            // 两者都不调用 TryStep，所以缓冲的转向意图会被保留、也不会执行 PurgeExpired
-            if (stationary || IsStunned)
+            // 【自由移动】每帧连续推进，不再有"节拍"概念
+            UpdateFreeMovement(Time.deltaTime);
+        }
+        else
+        {
+            // ===== 旧：格子接力（保留以便回退）=====
+            if (gameStarted || !waitForFirstInput)
             {
-                // 驻守（DEV-002）：原地不动，并让节拍归零。
-                // 为什么是“归零”而不是“暂停累计”：松开 Shift 后必须再等满一个完整节拍才走，
-                // 否则松手瞬间会补走一格，玩起来像蛇不受控地窜出去。
-                // 另外这里不调用 TryStep，也就不会执行 PurgeExpired —— 缓冲队列里的转向意图
-                // 会被保留下来，玩家可以“按住驻守 → 想好方向 → 松手即按该方向走”。
-                timer = 0f;
-            }
-            else
-            {
-                timer += Time.deltaTime; // Time.deltaTime = 上一帧到这一帧的秒数，用它累计才能帧率无关
-                if (timer >= moveInterval)
+                // 驻守（Shift）与眩晕（撞到敌人）都会让这一拍完全不推进
+                if (stationary || IsStunned)
                 {
-                    // 用 -= 而不是 =0：万一某帧卡顿导致累计超过一个节拍，
-                    // 保留多余时间，避免丢节拍造成移动变慢（节奏更精确）
-                    timer -= moveInterval;
-                    TryStep();
+                    timer = 0f;
+                }
+                else
+                {
+                    timer += Time.deltaTime;
+                    if (timer >= moveInterval)
+                    {
+                        timer -= moveInterval;
+                        TryStep();
+                    }
                 }
             }
-        }
 
-        // 3) 表现层：先推进“这一拍滑到哪了”的计时，再把方块放到该有的位置
-        // viewTimer 与逻辑节拍 timer 是两个独立计时器（原因见字段声明处注释）：
-        // 它始终累计到 moveInterval，保证一次滑行总能走完整拍，不会停在半格上。
-        if (moveInterval > 0.0001f) viewTimer = Mathf.Min(viewTimer + Time.deltaTime, moveInterval);
-        UpdateViews();
+            if (moveInterval > 0.0001f) viewTimer = Mathf.Min(viewTimer + Time.deltaTime, moveInterval);
+            UpdateViews();
+        }
 
         // 4) 受击反馈：推进“被咬闪白”的计时（没有节点在闪时只做一次判断就返回，不产生额外开销）
         UpdateHitFlashes();
@@ -395,11 +628,568 @@ public class SnakeController : MonoBehaviour
 
     #endregion
 
+    #region 自由移动（连续前进 + 轨迹采样身体）
+
+    /// <summary>
+    /// 自由移动的一帧：
+    ///   ① 平滑转向输入 → 转向 → 前进（带碰撞检测）
+    ///   ② 把新位置压进轨迹队列
+    ///   ③ 按固定弧长在轨迹上采样出每一节身体的位置
+    ///   ④ 把采样点反推成格子写回 node.gridPos（让敌人/炮塔/占位继续用格子）
+    ///   ⑤ 更新每个模型的 position / rotation
+    ///
+    /// 【为什么不在这里用节拍】"蛇蛇大作战"手感的核心就是"连续、每帧微小移动"。
+    ///   一旦按节拍跳格，转角就是 90° 硬折，长条模型必裂 ✗
+    /// </summary>
+    void UpdateFreeMovement(float dt)
+    {
+        // ---- 首次初始化：用当前头所在格心、以及"头朝第二节点"的方向起始 ----
+        if (!freeMoveInitialized) InitFreeMovement();
+
+        // ---- 生长：把预约的节真正长出来 ----
+        //   【为什么放在这里】旧版生长是在 DoMove 里消费 growthPending 的，
+        //   而自由移动不走 DoMove，不在这里消费就永远长不出来 ✗
+        //   新节先挂在尾巴末端，随后由"轨迹采样"自然拉直到正确位置。
+        if (growthPending > 0)
+        {
+            growthPending--;
+
+            Vector3 tailPos = nodes.Count > 0 ? nodes[nodes.Count - 1].viewWorldPos : headWorld;
+            // animate: true → 新节从极小缩放慢慢拉长，而不是"啪"地出现 ✓
+            SnakeNode grown = CreateNode(grid.WorldToGrid(tailPos), animate: true);
+            grown.viewWorldPos = tailPos;
+
+            // 【没尾巴时，这一节直接长成尾巴】
+            //   场景：尾巴被咬断后玩家花能量生长 → 新节补上尾巴，hasTail 恢复 ✓
+            //   有尾巴时保持原逻辑：SyncNodeModels 会把最后一节重算成 Tail。
+            if (!hasTail)
+            {
+                hasTail = true;
+                // 【必须把 view 一起换成尾 prefab】
+                //   只改 role 的话，SyncNodeModels 里 node.role==want 会判定"已是正确角色"直接跳过，
+                //   于是 view 还是身段模型 → 长出来长得像身段、却被当成尾巴 ✗
+                if (grown.view != null) Destroy(grown.view);
+                grown.view = CreateView(grown.gridPos, SnakeNodeRole.Tail);
+                grown.role = SnakeNodeRole.Tail;
+                grown.baseScale = grown.view.transform.localScale;
+                // 生长动画要重新起跑（新 view 的缩放刚被设成全尺寸）
+                grown.growT = 0f;
+            }
+
+            SyncNodeModels();     // 角色重算
+            RefreshAppearance();
+        }
+
+        // ---- ① 蛇头转向：慢速角速度插值 ----
+        //
+        // 【为什么不能瞬间对齐方向】（上一版踩的坑）
+        //   瞬间对齐 = 蛇头方向在 1 帧内跳 90°，而身体各节是按"弧长采样"排在轨迹上的。
+        //   轨迹上相邻采样点的切向差会瞬间拉大 → 每节模型的旋转角差 30°+ →
+        //   视觉上就是"模型被拆开"✗（玩家截图里那种散架）
+        //
+        // 【正确做法：蛇头慢慢转，身体瞬时跟随】
+        //   ① 蛇头：用**角速度**（度/秒）缓慢转向目标方向，转得慢 → 轨迹曲率小 → 各节切向差小 ✓
+        //   ② 身体：完全由轨迹采样决定，**不做任何额外平滑** —— 它自然跟着蛇头走过的路径 ✓
+        //   这样"整体慢"保证不散架，"部位瞬时"保证不滞后 ✓
+        //
+        //   headTurnSpeed 越小，转向越慢、越不容易裂；但要能跟得上玩家操作，不能太小。
+        bool canMove = (gameStarted || !waitForFirstInput) && !stationary && !IsStunned;
+
+        if (moveInput.sqrMagnitude > 0.0001f)
+        {
+            Vector3 want = new Vector3(moveInput.x, 0f, moveInput.y).normalized;
+
+            if (moveDirSmooth.sqrMagnitude < 0.0001f)
+            {
+                // 首次有输入：直接对齐（否则会从 0 慢慢转，开局很怪）
+                moveDirSmooth = want;
+            }
+            else
+            {
+                // 【为什么用 RotateTowards 而不是 Lerp】
+                //   Lerp 是按"比例"逼近，180° 掉头时几乎不动、之后突然加速，手感很黏 ✗
+                //   RotateTowards 是**等角速度**：每秒最多转 headTurnSpeed 度，稳定可预期 ✓
+                moveDirSmooth = Vector3.RotateTowards(
+                    moveDirSmooth, want,
+                    headTurnSpeed * Mathf.Deg2Rad * dt,
+                    0f).normalized;
+            }
+        }
+        // 没有输入时保持上一帧方向（继续往前跑）
+        if (moveDirSmooth.sqrMagnitude < 0.0001f) moveDirSmooth = Vector3.forward;
+
+        if (canMove)
+        {
+            // ---- ② 前进 + 碰撞检测 ----
+            // 【为什么用世界坐标做判定，不查格子】
+            //   斜向走时格子判定会在格线附近抖动（这帧算 A 格、下帧算 B 格）✗
+            //   圆形/矩形距离检测是连续的，贴边滑行也顺滑 ✓
+            Vector3 step = moveDirSmooth * (moveSpeed * dt);
+            Vector3 next = headWorld + step;
+
+            if (CanMoveToWorld(next, out string reason, out float blockStun))
+            {
+                headWorld = next;
+                blockHandled = false;
+            }
+            else
+            {
+                OnMoveBlocked(reason, blockStun);
+            }
+        }
+
+        // ---- ③ 压入轨迹（链式方案下仍保留，用作回退与调试）----
+        PushTrail(headWorld);
+
+        // ---- ④ 身体定位 ----
+        // 【链式瞬时跟随】每节严格保持与前一节 bodySpacing 的距离，
+        //   前一节一动，本节这一帧立刻被拉到正确位置 —— 没有历史路径的"延迟" ✓
+        ChainFollowBodies();
+
+        // ---- ⑤ 摆放所有模型 ----
+        ApplyNodeTransforms();
+    }
+
+    /// <summary>首次进入自由移动：把蛇头放到"当前头格心"，朝向设为指向第二节点。</summary>
+    void InitFreeMovement()
+    {
+        if (nodes.Count == 0) return;
+
+        Vector3 headCenter = GridWorld(nodes[0].gridPos);
+        headWorld = headCenter;
+
+        // 【初始朝向：侧向，不要正对核心】
+        //   出生点在核心正下方 spawnGap(=2) 格，距离 3×3 基地只有 1 格。
+        //   如果朝 +Z（正对核心），自由移动下 0.4 秒就会撞上去 ✗
+        //   所以取"垂直于 头→核心 方向"的侧向，让蛇开局贴着基地横向跑，
+        //   玩家有充足空间熟悉转向 ✓
+        Vector3 toCore = Vector3.forward;
+        if (core != null)
+        {
+            Vector3 c = grid.GridToWorld(core.ResolveCoreGrid());
+            Vector3 d = c - headCenter;
+            d.y = 0f;
+            if (d.sqrMagnitude > 0.0001f) toCore = d.normalized;
+        }
+
+        // Cross(up, toCore) 得到水平垂线
+        Vector3 dir = Vector3.Cross(Vector3.up, toCore);
+        if (dir.sqrMagnitude < 0.0001f) dir = Vector3.right;
+        dir.Normalize();
+
+        // 选"朝向地图中心那一侧"，避免开局就贴着地图边缘跑
+        Vector3 mapCenter = grid.GridToWorld(new Vector2Int((grid.Width - 1) / 2, (grid.Height - 1) / 2));
+        Vector3 towardCenter = mapCenter - headCenter;
+        towardCenter.y = 0f;
+        if (towardCenter.sqrMagnitude > 0.0001f && Vector3.Dot(dir, towardCenter) < 0f)
+        {
+            dir = -dir;
+        }
+
+        // 【初始移动方向】改用 moveDirSmooth（自由移动用的是方向向量，不再是角度）
+        moveDirSmooth = dir;
+
+        // 轨迹先铺满：从头部往"身后"按节距铺点，否则第一帧身体会挤在头上
+        trail.Clear();
+        float spacing = Mathf.Max(0.05f, bodySpacing);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            Vector3 p = headWorld - dir * (i * spacing);
+            trail.Add(p);
+
+            // 【链式跟随也要初始化每节世界位置】
+            //   ChainFollowBodies() 以"上一帧位置"为基础做距离约束，
+            //   首帧必须先给个合理的初始值，否则所有节都堆在原点 ✗
+            if (i < nodes.Count) nodes[i].viewWorldPos = p;
+        }
+
+        // 同步累计弧长：不这样做的话，裁剪逻辑会以为轨迹长度是 0，
+        // 前期不会被裁、后期突然裁，身体长度会抖一下 ✗
+        trailTotalLength = 0f;
+        for (int i = 1; i < trail.Count; i++)
+        {
+            trailTotalLength += Vector3.Distance(trail[i - 1], trail[i]);
+        }
+
+        freeMoveInitialized = true;
+    }
+
+    /// <summary>把新头位置压到轨迹队首，并裁剪掉超出身体需要的尾巴。</summary>
+    void PushTrail(Vector3 pos)
+    {
+        // 移动太小时不记点：避免轨迹点数暴涨（每帧都记会产生上千个点）
+        if (trail.Count > 0 && (trail[0] - pos).sqrMagnitude < 0.000001f) return;
+
+        if (trail.Count > 0) trailTotalLength += Vector3.Distance(trail[0], pos);
+        trail.Insert(0, pos);
+
+        // 需要保留的长度 = 身体总长 + 余量
+        float needed = Mathf.Max(1, nodes.Count) * bodySpacing + trailMemory;
+
+        // 从尾部裁剪：累计弧长超过 needed 就把最后一个点丢掉
+        while (trail.Count > 2 && trailTotalLength > needed)
+        {
+            int last = trail.Count - 1;
+            trailTotalLength -= Vector3.Distance(trail[last], trail[last - 1]);
+            trail.RemoveAt(last);
+        }
+    }
+
+    /// <summary>
+    /// 【链式瞬时跟随】每节严格贴住前一节，由 bodyFollowSharpness 控制"贴得多紧"。
+    ///
+    /// 【为什么要有这个参数】
+    ///   目标位置 = 前一节正后方 spacing 处（零间隙，不会断层）。
+    ///   实际位置 = 从本节上一帧位置，按指数速度追向目标：
+    ///     Lerp(旧, 目标, 1 - exp(-sharpness * dt))
+    ///   · sharpness 拉满（默认 100）→ 几乎瞬时到位，身体零延迟、零间隙 ✓
+    ///   · sharpness 小 → 身体会拖尾（软跟随）
+    ///   这样"瞬时跟随"是一个**可以拉满的显式参数**，而不是写死的行为。
+    ///
+    /// 【为什么用"前一节正后方"而不是历史轨迹】
+    ///   轨迹采样会让身体落在"蛇头过去某时刻的位置"上 → 转弯时像在追旧影子 ✗
+    ///   直接以"前一节当前位置"为基准，前一节一动本节同帧就跟到位 ✓
+    ///
+    /// 【为什么不会断层】每节与前一节的距离恒为 spacing，且每帧重算，
+    ///   不存在"这一节还在老地方"的滞后 → 头与身之间不会裂开 ✓
+    /// </summary>
+    void ChainFollowBodies()
+    {
+        if (nodes.Count == 0) return;
+
+        float spacing = Mathf.Max(0.05f, bodySpacing);
+        // 拉满后 1-exp(-100*dt) ≈ 1（60fps 下 dt=0.016 → 0.998），等同瞬时
+        float blend = 1f - Mathf.Exp(-bodyFollowSharpness * Time.deltaTime);
+
+        // 头：直接用蛇头世界位置
+        PlaceNode(0, headWorld);
+
+        for (int i = 1; i < nodes.Count; i++)
+        {
+            Vector3 prev = nodes[i - 1].viewWorldPos;   // 前一节（本帧已摆好）
+
+            // 【延伸方向】从"前前一节 → 前一节"，也就是**远离蛇头**的方向（后向）。
+            //   身体要沿这个方向继续往后排，尾巴才会在正确的一端 ✓
+            //
+            // 【踩过的坑：尾巴跑到头那里】
+            //   上一版写成 prevForward = nodes[i-1] - nodes[i-2]（后向），
+            //   却又用 target = prev - prevForward * spacing（减去后向 = 朝头长回去）✗
+            //   于是从 i=2 开始所有身体节都被算到前一节"更靠头"的一侧，
+            //   整条蛇反向堆叠，尾巴模型出现在头部位置 —— 就是你看到的现象。
+            //   正确：target = prev + 后向 * spacing，沿身体延伸方向继续排 ✓
+            Vector3 back;
+            if (i == 1)
+            {
+                // 第 1 节没有"前前一节"：蛇头的正后方 = 前进方向的反方向
+                back = -moveDirSmooth;
+            }
+            else
+            {
+                back = nodes[i - 1].viewWorldPos - nodes[i - 2].viewWorldPos;
+                back.y = 0f;
+                if (back.sqrMagnitude < 0.000001f) back = -moveDirSmooth;
+            }
+
+            back.y = 0f;
+            if (back.sqrMagnitude < 0.000001f) back = Vector3.back;
+
+            // 目标 = 前一节位置 + 后向 × 间距（在身体末端继续往后长）
+            Vector3 target = prev + back.normalized * spacing;
+
+            // 从本节上一帧位置追向目标；sharpness 拉满 ≈ 直接等于目标
+            Vector3 self = nodes[i].viewWorldPos;
+            Vector3 pos = Vector3.Lerp(self, target, blend);
+            PlaceNode(i, pos);
+        }
+    }
+
+    /// <summary>
+    /// 沿轨迹按固定弧长取点，得到每一节身体的位置，并写回 node.gridPos。
+    ///
+    /// 【保留但默认不调用】链式跟随（ChainFollowBodies）已成为默认方案。
+    ///   轨迹采样留在这里：万一链式方案在某些极端转角出问题，可以切回来对比。
+    ///
+    /// 【核心思想】身体不是"跟着前一节走"，而是"在头走过的线上，每隔 bodySpacing 取一个点"。
+    ///   好处：转弯时每节自然落在曲线上，间距恒定，蛇身是连续的曲线 ✓
+    ///   跟着前一节做的缺点：误差累积，越靠后越歪、转弯半径不一致 ✗
+    /// </summary>
+    void SampleBodyAlongTrail()
+    {
+        if (trail.Count == 0) return;
+
+        // 头 = 轨迹第 0 点
+        Vector3 headPos = trail[0];
+
+        int targetIdx = 0;          // 正在处理的节点索引
+        float wantDist = bodySpacing;
+        float acc = 0f;             // 已累计弧长
+
+        // 先把头确定下来
+        PlaceNode(targetIdx, headPos);
+        targetIdx++;
+        if (targetIdx >= nodes.Count) return;
+
+        for (int i = 0; i < trail.Count - 1 && targetIdx < nodes.Count; i++)
+        {
+            Vector3 a = trail[i];
+            Vector3 b = trail[i + 1];
+            float segLen = Vector3.Distance(a, b);
+            if (segLen <= 0.000001f) continue;
+
+            // 这一段里可能落着好几个采样点（如果点很密）
+            while (acc + segLen >= wantDist && targetIdx < nodes.Count)
+            {
+                float t = (wantDist - acc) / segLen;
+                Vector3 p = Vector3.Lerp(a, b, t);
+                PlaceNode(targetIdx, p);
+                targetIdx++;
+                wantDist += bodySpacing;
+            }
+
+            acc += segLen;
+        }
+
+        // 轨迹不够长（刚开始 / 刚生长）：剩下的节点贴着最后一个轨迹点排
+        if (targetIdx < nodes.Count && trail.Count > 0)
+        {
+            Vector3 tailEnd = trail[trail.Count - 1];
+            for (int i = targetIdx; i < nodes.Count; i++) PlaceNode(i, tailEnd);
+        }
+    }
+
+    /// <summary>
+    /// 把一个节点的世界位置落到 node 上。
+    ///
+    /// 【为什么不再写 node.gridPos】
+    ///   你要求"全部用世界坐标"，所以**世界坐标成为唯一真相**。
+    ///   格子只作为"敌人寻路需要的离散查询结果"，由 Occupies() 现算，不再存状态 ✓
+    ///   好处：蛇自己不再维护一份可能过期的格子数据，也就没有"判定属于哪个格子"的精度问题。
+    ///
+    /// 【为什么还保留 fromGridPos】
+    ///   旧格子版 UpdateViews 会读它。虽然自由移动不走那条分支，
+    ///   但留着同步（= 当前格）成本几乎为零，避免旧代码被误调用时拿到脏数据。
+    /// </summary>
+    void PlaceNode(int index, Vector3 worldPos)
+    {
+        SnakeNode node = nodes[index];
+        node.viewWorldPos = worldPos;
+        // 格子不主动维护了，但保留一个"大致所在格"给旧接口兜底（不参与任何判定）
+        node.fromGridPos = node.gridPos;
+    }
+
+    /// <summary>
+    /// 把所有节点的模型摆到采样位置，并按身体链算朝向。
+    ///
+    /// 【核心原则：整体慢 + 部位瞬时】（玩家反馈总结出的正确做法）
+    ///   ① **整体慢**：蛇头用 headTurnSpeed 角速度缓慢转向 → 轨迹曲率小 → 各节切向差小
+    ///   ② **部位瞬时**：身体各节的旋转**立即**对齐轨迹切线，不做任何时间平滑
+    ///
+    /// 【为什么身体不能做时间平滑】（上一版踩的坑）
+    ///   上一版给每节都加了 Quaternion.Slerp 平滑旋转，结果是：
+    ///   蛇头已经转完、身体还在慢慢追 → 节与节之间角度差被拉大 → **模型看着被拆开** ✗
+    ///   平滑旋转不但没消除割裂，反而加剧了它。
+    ///
+    /// 【为什么现在不会裂】
+    ///   蛇头转得慢，所以轨迹是一条**缓弧**；相邻采样点之间的切向差本来就很小。
+    ///   每节直接对齐切线，角度差自然就小 → 段与段贴合 ✓
+    ///   也就是说：**平滑应该做在"路径"上（蛇头转速），不是做在"每节朝向"上**。
+    /// </summary>
+    void ApplyNodeTransforms()
+    {
+        float dt = Time.deltaTime;
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            SnakeNode node = nodes[i];
+            if (node.view == null) continue;
+
+            node.view.transform.position = node.viewWorldPos;
+
+            // ---- 生长动画：把缩放从 startScale 插值回 baseScale ----
+            //   【为什么要放在每帧摆放里】动画是逐帧推进的，而这里对所有节点都跑一次，
+            //     正好顺带处理；不需要额外的 Update 循环 ✓
+            //   【为什么用 growT 而不是直接改 baseScale】baseScale 是目标值，永远不脏；
+            //     动画只在它上面乘一个系数，动画结束自动等于原尺寸 ✓
+            if (node.growT < 1f)
+            {
+                node.growT = (growAnimDuration > 0.0001f)
+                    ? Mathf.Min(1f, node.growT + dt / growAnimDuration)
+                    : 1f;
+
+                // 用 SmoothStep 让"长出来"有加速-减速，比线性更像生物生长
+                float t = Mathf.SmoothStep(0f, 1f, node.growT);
+                float k = Mathf.Lerp(growStartScale, 1f, t);
+
+                Vector3 s = node.baseScale;
+                s.x *= k;                                   // 长轴：主要拉伸方向
+                if (growAnimateThickness) { s.y *= k; s.z *= k; }  // 可选：粗细一起长
+                node.view.transform.localScale = s;
+            }
+
+            // 【朝向：恢复到你调好 yaw=180/180 时用的中心差分算法】
+            //   我这几轮把它改成单侧差分后，虽然 yaw 值没动，方向却变了 → 头尾朝向错乱。
+            //   既然你说"朝向已经调好了"，这里就恢复原算法，保持那两个值不变 ✓
+            Vector3 dir;
+            if (i == 0)
+            {
+                dir = (nodes.Count > 1)
+                    ? nodes[0].viewWorldPos - nodes[1].viewWorldPos
+                    : moveDirSmooth;
+            }
+            else if (i == nodes.Count - 1)
+            {
+                dir = nodes[i - 1].viewWorldPos - nodes[i].viewWorldPos;   // 尾：朝前一节
+            }
+            else
+            {
+                dir = nodes[i - 1].viewWorldPos - nodes[i + 1].viewWorldPos; // 中段：中心差分
+            }
+
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 0.000001f) continue;
+
+            Quaternion look = Quaternion.LookRotation(dir.normalized, Vector3.up);
+
+            float yaw = modelForwardOffset;
+            if (node.role == SnakeNodeRole.Head) yaw += headYawOffset;
+            else if (node.role == SnakeNodeRole.Tail) yaw += tailYawOffset;
+
+            // 模型原始朝向沿 +X，LookRotation 让 +Z 指向 dir，所以先 -90° 把 +X 掰到 +Z
+            // 【立即对齐，不做 Slerp】理由见方法注释：平滑要做在路径上，不是做在每节朝向上
+            node.view.transform.rotation = look * Quaternion.Euler(0f, -90f + yaw, 0f);
+
+            // ---- 关节：本节(i) 与 下一节(i+1) 之间 ----
+            // 【语义】joints[i] 连接节点 i 和 i+1，所以只有 i < Count-1 才有。
+            //   这样 joints[0] 就是"蛇头与第一节"之间的关节 ✓（上一版缺的就是这个）
+            if (i < nodes.Count - 1 && i < joints.Count && joints[i] != null)
+            {
+                Vector3 next = nodes[i + 1].viewWorldPos;
+                Vector3 mid = (node.viewWorldPos + next) * 0.5f;
+                mid.y = jointHeight;   // 统一高度：美术调好的 0.13
+
+                Transform jointTf = joints[i].transform;
+                jointTf.position = mid;
+
+                // 朝向：沿"本节 → 下一节"的连线，让管道顺着身体走向
+                Vector3 jd = next - node.viewWorldPos;
+                jd.y = 0f;
+                if (jd.sqrMagnitude > 0.000001f)
+                {
+                    Quaternion jl = Quaternion.LookRotation(jd.normalized, Vector3.up);
+                    jointTf.rotation = jl * Quaternion.Euler(0f, jointYawOffset, 0f);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 自由移动下的碰撞判定：**全部用世界坐标**，不再查格子。
+    ///
+    /// 【为什么不再用格子】
+    ///   斜向移动时，格子判定会在格线附近抖动（这一帧算 A 格、下一帧算 B 格），
+    ///   于是"贴着墙走"会一卡一卡、自碰撞忽有忽无 ✗
+    ///   改成圆形/矩形距离检测后，判定是连续的，贴边滑行也顺滑 ✓
+    ///
+    /// 【四种阻挡】
+    ///   · 地图边界：头位置 + 半径是否超出地图范围
+    ///   · 核心基地：头位置 + 半径 是否侵入基地矩形
+    ///   · 自己身体：与身后第 skip 节之外的节点做圆-圆距离检测
+    ///   · 敌人：与所有敌人的世界位置做距离检测
+    /// </summary>
+    bool CanMoveToWorld(Vector3 pos, out string reason, out float stun)
+    {
+        reason = null;
+        stun = 0f;
+
+        float r = headRadius;
+
+        // ---- ① 地图边界 ----
+        // 地图范围是 ±(Width*cellSize/2)，但蛇头有半径，要往里收 r
+        float halfW = grid.Width * grid.CellSize * 0.5f - r;
+        float halfZ = grid.Height * grid.CellSize * 0.5f - r;
+        if (Mathf.Abs(pos.x) > halfW || Mathf.Abs(pos.z) > halfZ)
+        {
+            reason = "地图边界";
+            stun = terrainStunDuration;
+            return false;
+        }
+
+        // ---- ② 核心基地（3×3 矩形 + 蛇头半径）----
+        if (core != null)
+        {
+            Vector3 coreCenter = grid.GridToWorld(core.ResolveCoreGrid());
+            float half = core.BaseSize * grid.CellSize * 0.5f + r;
+            if (Mathf.Abs(pos.x - coreCenter.x) < half && Mathf.Abs(pos.z - coreCenter.z) < half)
+            {
+                reason = "核心";
+                stun = terrainStunDuration;
+                return false;
+            }
+        }
+
+        // ---- ③ 自己身体：圆-圆距离 ----
+        // 跳过身后 selfCollisionSkip 节：自由移动时头紧贴自己身体转弯，
+        //   不豁免会立刻判"撞自己" ✗
+        int skip = Mathf.Clamp(selfCollisionSkip, 0, Mathf.Max(0, nodes.Count - 1));
+        float selfDist = r * 2f;   // 两节相撞的临界距离 ≈ 两个半径
+        float selfSqr = selfDist * selfDist;
+        for (int i = skip + 1; i < nodes.Count; i++)
+        {
+            Vector3 p = nodes[i].viewWorldPos;
+            float dx = p.x - pos.x;
+            float dz = p.z - pos.z;
+            if (dx * dx + dz * dz < selfSqr)
+            {
+                reason = "自己的身体";
+                stun = terrainStunDuration;
+                return false;
+            }
+        }
+
+        // ---- ④ 敌人 ----
+        if (EnemyAI.IsAnyEnemyNear(pos, r + enemyRadius))
+        {
+            reason = "敌人";
+            stun = enemyStunDuration;
+            return false;
+        }
+
+        return true;
+    }
+
+    #endregion
+
     #region 输入与输入缓冲
 
-    /// <summary>读取这一帧按下的方向键，并把方向交给缓冲队列。</summary>
+    /// <summary>读取这一帧的移动输入。</summary>
     void ReadInput()
     {
+        // ===== 自由移动：WASD 八方向直接控制 =====
+        //   【为什么改成直接控制方向，而不是"左右转"】
+        //     左右转（坦克式）在俯视视角里很别扭：想往左走要先转过去 ✗
+        //     WASD 直接给出"想往哪走"，配合转向速率平滑，手感最接近贪吃蛇类游戏 ✓
+        //
+        //   【为什么用 GetKey 而不是 GetKeyDown】按住要持续移动，不是按一下动一格。
+        //
+        //   【八方向】W/S/A/D 各自给出 ±1，同时按住就合成斜向（W+D = 右上）。
+        //     归一化后斜向速度不会比直线快 ✓
+        if (useFreeMovement)
+        {
+            Vector2 input = Vector2.zero;
+            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) input.y += 1f;
+            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) input.y -= 1f;
+            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) input.x -= 1f;
+            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) input.x += 1f;
+
+            // 归一化：斜向（1,1）长度是 1.414，不归一会让斜着走更快 ✗
+            if (input.sqrMagnitude > 1f) input.Normalize();
+            moveInput = input;
+
+            if (!gameStarted && input.sqrMagnitude > 0.01f) gameStarted = true;
+            return;
+        }
+
+        // ===== 旧的格子版：按下即转向 =====
         Vector2Int dir;
         bool pressed = false; // 预留：后续用于"是否本帧发生了有效输入"的分支判断，暂时保留
 
@@ -906,14 +1696,63 @@ public class SnakeController : MonoBehaviour
     /// </summary>
     void RefreshAppearance()
     {
-        // 【模型版完全不染色】
+        // ===== 模型版：只做"受击闪红"，不做角色染色 =====
+        //
+        // 【为什么不能整套染色】
         //   旧逻辑给每个方块套 MaterialPropertyBlock 覆盖 _BaseColor（头绿/身青/炮塔金）。
         //   平口机械蛇用的是贴图材质（glTF 的 baseColorFactor + 5 张纹理），
-        //   一旦被 MPB 覆盖，贴图颜色会被冲成纯色、而且不同 shader 只认不同属性名，
+        //   一旦被覆盖，贴图颜色会被冲成纯色；而且不同 shader 只认不同属性名，
         //   会出现"有的变有的没变"的花色错乱 ✗
-        //   所以模型版直接跳过整套染色，让蛇显示模型本色 ✓
-        //   受击/眩晕/炮塔等状态提示以后改用发光或图标，不在这套里做。
-        if (useModelNodes) return;
+        //
+        // 【闪红为什么之前"失效"（本次修复的核心）】
+        //   仅用 MPB 覆盖颜色属性是**乘性**的：红色乘到本身偏暗的金属贴图上，
+        //   结果几乎看不出变化；再加 0.12 秒太短，视觉上等于没闪 ✗
+        //
+        //   【修法：临时换一个纯色自发光材质】
+        //   闪红期间把 renderer 的 sharedMaterial 换成纯红 Unlit 材质，
+        //   完全不吃贴图、不猜 shader 属性名 → 100% 看得见 ✓
+        //   闪完换回原材质。用 sharedMaterial（不是 .material）所以不复制材质、不破坏合批。
+        //   每个节点记住自己的原材质，避免头/身/尾材质不同被统一覆盖后回不去。
+        if (useModelNodes)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                SnakeNode node = nodes[i];
+                if (node.view == null) continue;
+
+                Renderer r = node.view.GetComponent<Renderer>();
+                if (r == null) continue;
+
+                if (node.hitFlashTimer > 0f)
+                {
+                    // 第一次进入闪红：记下原材质，再换成纯红覆盖材质
+                    if (node.flashOriginalMat == null)
+                    {
+                        node.flashOriginalMat = r.sharedMaterial;
+                    }
+                    r.sharedMaterial = GetFlashMaterial();
+
+                    // MPB 也设一遍：兼容那些只读属性块的 shader，双保险
+                    mpb.Clear();
+                    for (int k = 0; k < ColorPropertyIds.Length; k++)
+                    {
+                        mpb.SetColor(ColorPropertyIds[k], hitFlashColor);
+                    }
+                    r.SetPropertyBlock(mpb);
+                }
+                else
+                {
+                    // 闪完：恢复原材质 + 清掉属性块，回到贴图本色
+                    if (node.flashOriginalMat != null)
+                    {
+                        r.sharedMaterial = node.flashOriginalMat;
+                        node.flashOriginalMat = null;
+                    }
+                    r.SetPropertyBlock(null);
+                }
+            }
+            return;
+        }
 
         for (int i = 0; i < nodes.Count; i++)
         {
@@ -1191,18 +2030,44 @@ public class SnakeController : MonoBehaviour
         growthPending++;
     }
 
-    /// <summary>蛇头当前所在格子（供能量系统判断是否吃到球）。</summary>
-    public Vector2Int HeadGridPos => nodes[0].gridPos;
+    /// <summary>蛇头当前所在格子（由世界坐标现算，供能量系统 / UI 使用）。</summary>
+    public Vector2Int HeadGridPos => nodes.Count > 0
+        ? grid.WorldToGrid(nodes[0].viewWorldPos)
+        : new Vector2Int(-1, -1);
 
     /// <summary>蛇当前长度（节点数）；供 UI / 失败判定使用。</summary>
     public int NodeCount => nodes.Count;
 
-    /// <summary>某格子是否被蛇身占据（供能量球找空格避开、敌人寻路判障碍）。</summary>
+    /// <summary>
+    /// 某格子是否被蛇身占据。
+    ///
+    /// 【自由移动下为什么改成现算】
+    ///   蛇的位置是世界坐标，不再维护 gridPos。这个接口是给**敌人 BFS 寻路**用的，
+    ///   它必须问"这一格能不能走"，所以把每个节点的世界位置反推成格子再比 ✓
+    ///
+    /// 【为什么用"圆形覆盖"而不是"取整后相等"】
+    ///   只把世界坐标取整成格子，斜着走时身体会在两格之间跳来跳去 ✗
+    ///   改成"节点到格心的距离 < 半径就算占据"：一条斜线会占据它经过的多个格子，
+    ///   敌人才会正确地"绕开蛇身"，而不是从缝隙里穿过去 ✓
+    ///   （这就是你之前担心的"精度问题"的正解：不是不用格子，而是用距离判断哪些格子被占）
+    /// </summary>
     public bool Occupies(Vector2Int p)
     {
+        if (nodes.Count == 0) return false;
+
+        // 格子中心的世界坐标
+        Vector3 cellCenter = grid.GridToWorld(p);
+
+        // 覆盖半径：约半格 + 一点余量，保证斜线经过的格子都被覆盖
+        float cover = grid.CellSize * 0.5f + 0.12f;
+        float coverSqr = cover * cover;
+
         for (int i = 0; i < nodes.Count; i++)
         {
-            if (nodes[i].gridPos == p) return true;
+            Vector3 w = nodes[i].viewWorldPos;
+            float dx = w.x - cellCenter.x;
+            float dz = w.z - cellCenter.z;
+            if (dx * dx + dz * dz < coverSqr) return true;
         }
         return false;
     }
@@ -1305,20 +2170,37 @@ public class SnakeController : MonoBehaviour
     /// </summary>
     void BreakAt(int index)
     {
+        // 【判断尾巴是否一起被咬掉】
+        //   BreakAt 是从 index 一直删到最后一节，所以只要 index <= 原来的最后一节，
+        //   尾巴必然在删除范围内 → 尾巴没了。
+        //   但要排除"只删了头"这种极端情况（index==0 且只有 1 节）：那时蛇已经没了，
+        //   尾巴状态无意义，下面 nodes.Count==0 会单独结算。
+        bool tailWasLost = hasTail && index >= 1 && index <= nodes.Count - 1 && nodes.Count > 1;
+
         // 从最后一节往前删到 index（倒序删除，列表索引不会错乱）
         for (int i = nodes.Count - 1; i >= index; i--)
         {
             if (nodes[i].view != null) Destroy(nodes[i].view);
             nodes.RemoveAt(i);
         }
-        SyncNodeModels();   // 尾巴被咬掉后，新的最后一节要换成尾模型
+
+        if (tailWasLost)
+        {
+            // 尾巴没了：剩下的最后一节保持身段模型，不再补一个新尾巴。
+            // 下一次生长会把新节直接作为尾巴（见 UpdateFreeMovement 里的生长分支）。
+            hasTail = false;
+        }
+
+        SyncNodeModels();   // 角色重算（此时最后一节会保持 Body）
         RefreshAppearance();
 
-        // 保护：从头断（蛇头被毁）或长度耗尽，蛇已不存在。
-        // 完整失败判定由 GameManager（M5）接入，这里先记录警告。
-        if (nodes.Count == 0)
+        // 保护：只剩蛇头（或整条没了）→ 蛇实质上已无法继续游戏。
+        // 【按玩法约定】"有蛇头 + 至少一个蛇身"就能正常游戏；
+        //   尾巴不是必需（尾巴断了只是暂时没有尾巴），所以这里不把"没尾巴"当失败 ✓
+        //   完整失败结算由 GameManager（M5）接入，这里先记录警告。
+        if (nodes.Count <= 1)
         {
-            Debug.LogWarning("蛇已被完全摧毁！");
+            Debug.LogWarning("蛇只剩蛇头（或已被完全摧毁），应结算失败！");
         }
     }
 

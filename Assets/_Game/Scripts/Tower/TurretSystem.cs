@@ -43,7 +43,14 @@ public class TurretSystem : MonoBehaviour
     [SerializeField] float movingRateMultiplier = 0.35f;  // 移动状态下的射速倍率
 
     [Header("火力")]
-    [SerializeField] int range = 4;          // 射程（格，曼哈顿距离）
+    // 【已废弃】射程（格，曼哈顿距离）。
+    //   自由移动后炮塔位置是连续世界坐标，格子距离会失真（斜向更远），改用 rangeWorld。
+    //   保留不删：场景里存着旧值，也方便以后想回退到格子版时直接用。
+#pragma warning disable 414
+    [SerializeField] int range = 4;
+#pragma warning restore 414
+    // 射程（世界单位，XZ 平面欧氏距离）。1 格 = 1 单位，所以 4 格 ≈ 4.0
+    [SerializeField] float rangeWorld = 4f;
     [SerializeField] int damage = 1;         // 每发伤害；普通敌人 5 血 → 5 发打死
 
     [Header("子弹（对象池）")]
@@ -125,7 +132,7 @@ public class TurretSystem : MonoBehaviour
                 continue;
             }
 
-            EnemyAI target = FindTarget(node.gridPos);
+            EnemyAI target = FindTarget(node.view != null ? node.view.transform.position : transform.position);
             if (target == null) continue; // 射程内没有敌人：保持冷却为 0，等目标进来
 
             node.fireCooldown = interval;
@@ -150,10 +157,10 @@ public class TurretSystem : MonoBehaviour
     /// 而且不需要额外读敌人血量（EnemyAI 也没暴露血量）。
     /// from：炮塔所在格子。
     /// </summary>
-    EnemyAI FindTarget(Vector2Int from)
+    EnemyAI FindTarget(Vector3 towerWorldPos)
     {
         EnemyAI best = null;
-        int bestDist = int.MaxValue;
+        float bestDist = float.MaxValue;
 
         // 用 EnemyAI 自己的注册表，而不是 FindObjectsOfType：
         // 后者每次调用都要遍历整个场景并产生临时数组，炮塔一多就是明显的 GC 与耗时。
@@ -165,9 +172,13 @@ public class TurretSystem : MonoBehaviour
             // 刚被打死、本帧末尾才真正销毁的敌人还留在注册表里：跳过，避免对着尸体开火
             if (e == null || e.IsDead) continue;
 
-            int d = GridDist(from, e.CurrentGrid);
-            if (d > range) continue;     // 超出射程
-            if (d >= bestDist) continue; // 不比我已知的更近：跳过（用 >= 保证同距离时结果稳定）
+            // 【改成世界坐标射程】
+            //   蛇改成自由移动后，炮塔不再钉在格心，而是跟着身体在任意世界位置移动。
+            //   如果还用"格子曼哈顿距离"判定，斜向时射程会明显失真（斜着看更远）✗
+            //   直接用 XZ 平面欧氏距离：连续、各方向一致，和玩家的直觉（一个圆）相符 ✓
+            float d = WorldDist(towerWorldPos, e.transform.position);
+            if (d > rangeWorld) continue;      // 超出射程
+            if (d >= bestDist) continue;       // 不比我已知的更近
 
             bestDist = d;
             best = e;
@@ -269,7 +280,19 @@ public class TurretSystem : MonoBehaviour
         return r != null ? r.sharedMaterial : null;
     }
 
-    /// <summary>两格之间的曼哈顿距离（|x差| + |y差|），与 EnemyAI 里的同名工具保持一致。</summary>
+    /// <summary>两格之间的曼哈顿距离（保留：旧的格子版判定还会用到，也方便对照阅读）。</summary>
     static int GridDist(Vector2Int a, Vector2Int b) =>
         Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
+
+    /// <summary>
+    /// 两个世界坐标在 XZ 平面上的距离（炮塔射程判定用）。
+    /// 【为什么忽略 Y】地面是平的，蛇身和敌人都在同一高度附近；
+    ///   带上 Y 会让"抬高后的方块中心"和"贴地的敌人轴心"之间产生固定偏差 ✗
+    /// </summary>
+    static float WorldDist(Vector3 a, Vector3 b)
+    {
+        float dx = a.x - b.x;
+        float dz = a.z - b.z;
+        return Mathf.Sqrt(dx * dx + dz * dz);
+    }
 }

@@ -46,9 +46,24 @@ public class SnakeNode
     // 冷却跟着节点走就不会出现“节点没了、字典里还留着一条记录”的泄漏。
     public float fireCooldown;
     [NonSerialized] public GameObject view;     // 对应的 3D 物体（不序列化）
+    // 自由移动下这一节的**连续世界位置**（由轨迹采样得到）。
+    // 【为什么不能只靠 transform.position】采样完还要"按身体链算朝向"，
+    //   朝向要读邻居的采样位置；如果直接读 transform，会被上一帧的值污染。
+    //   存一份干净值，同一帧内所有节点都基于它算，结果一致 ✓
+    [NonSerialized] public Vector3 viewWorldPos;
     // 当前外形角色（头/身/尾）。不序列化：每次运行由 SyncNodeModels 按索引重新计算。
     // 存它是为了避免"每次集合变化都无脑重建所有 view" —— 角色没变的节点跳过即可 ✓
     [NonSerialized] public SnakeNodeRole role = SnakeNodeRole.Body;
+
+    // ===== 生长动画状态（不序列化）=====
+    // 【为什么放在节点里而不是外部字典】节点被咬断时数据随之消失，
+    //   动画状态跟着走就不会出现"节点没了、字典里还留一条"的泄漏 ✓
+    [NonSerialized] public float growT = 1f;        // 生长进度 0→1；=1 表示已长成
+    [NonSerialized] public Vector3 baseScale;       // 长成后的目标缩放（创建 view 时记下）
+
+    // 闪红期间记下的"原材质"：闪完要换回来。
+    // 【为什么必须按节点存】头/身/尾用的是不同材质，统一用一个值会把角色颜色搞乱 ✗
+    [NonSerialized] public Material flashOriginalMat;
 
     public SnakeNode(Vector2Int pos, GameObject view,
                      SnakeNodeType type = SnakeNodeType.Normal, float hp = 3f)

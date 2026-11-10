@@ -102,9 +102,10 @@ public class EnemyAI : MonoBehaviour
     [SerializeField] float biteDamage = 0.5f;      // 每口伤害
     [SerializeField] float biteInterval = 1.5f;    // 啃咬冷却（秒）
     // 啃咬判定半径（世界单位）：从敌人中心算，视觉上够得着的距离。
-    // 一格 = 1 单位，这里给 1.3 是为了容错"方块滑行到半路"的情况
-    // （方块中心可能离敌人 1.0~1.4 之间浮动，取小了会"看得见却咬不到"）。
-    [SerializeField] float biteReach = 1.3f;
+    // 一格 = 1 单位。之前 1.3 在蛇自由移动时偶尔会"蛇明明挡路却判不到"→ 敌人待机 ✗
+    //   调到 1.55 留多一点容错（蛇身是连续曲线，不一定正好落在格心）；
+    //   再大就会出现"隔着一段距离凭空咬"✗，所以只加一点点。
+    [SerializeField] float biteReach = 1.55f;
     // 【已废弃】脱离距离。
     // 旧逻辑：咬住的那节蛇跑得比这更远时放弃它、重新找目标。
     // 现在改成"固定路线 + 只啃路线下一格"，每帧都用 TryFindBiteTargetOnCell 重新确认，
@@ -240,6 +241,33 @@ public class EnemyAI : MonoBehaviour
             EnemyAI e = Active[i];
             if (e == null || e.IsDead) continue; // 已被打死、本帧末才销毁的，不算挡路
             if (e.CurrentGrid == cell) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 有没有敌人"靠近"这个世界坐标（圆-圆距离判定）。
+    ///
+    /// 【为什么需要这个重载】
+    ///   蛇改成自由移动后，蛇头的位置是连续的世界坐标，不再落在格子中心。
+    ///   如果用 IsAnyEnemyAt(格子) 判定，斜向移动时会在格线附近抖动（这一帧算这格、下一帧算那格）✗
+    ///   直接比世界距离，判定连续、无抖动 ✓
+    ///
+    /// 【为什么用 XZ 平面距离】地面是平的，y 恒为 0（蛇头和敌人都贴地），带 y 会误判。
+    /// </summary>
+    public static bool IsAnyEnemyNear(Vector3 worldPos, float radius)
+    {
+        float sqr = radius * radius;
+
+        for (int i = 0; i < Active.Count; i++)
+        {
+            EnemyAI e = Active[i];
+            if (e == null || e.IsDead) continue;
+
+            Vector3 p = e.transform.position;
+            float dx = p.x - worldPos.x;
+            float dz = p.z - worldPos.z;
+            if (dx * dx + dz * dz <= sqr) return true;
         }
         return false;
     }
@@ -537,21 +565,23 @@ public class EnemyAI : MonoBehaviour
             return;
         }
 
-        // ④ 路线下一格被蛇占着 → 啃它（前提：攻击半径内够得着）
-        if (snake.Occupies(nextCell))
+        // ④ 攻击范围内有蛇 → 咬它
+        //
+        // 【为什么不再看"路线下一格是不是被蛇占着"】（本次改动的核心）
+        //   蛇改成自由移动后，它的位置是连续世界坐标，不再落在格心。
+        //   用 snake.Occupies(nextCell) 判断"路上有没有蛇"，会因为蛇在两格之间而时真时假 ✗
+        //   表现就是：蛇明明挡在面前，敌人却判不到 → EnterWaiting 待机不动。
+        //
+        //   所以改成：**每帧在攻击半径内扫一遍，够得着就咬**。
+        //   格子从此只用于 BFS 寻路（算一条到核心的路线），战斗判定全部用世界坐标距离 ✓
+        if (TryFindBiteTargetInRange(out biteTargetIndex))
         {
-            if (TryFindBiteTargetOnCell(nextCell, out biteTargetIndex))
-            {
-                EnterBiteSnake();
-                return;
-            }
-
-            // 够不着（蛇在滑行中，视觉位置还差半格）→ 原地等，下一帧再试
-            EnterWaiting();
+            EnterBiteSnake();
             return;
         }
 
         // ⑤ 路线下一格是空的 → 走过去
+        //   （如果那格被蛇占着但够不着，也照走：走过去自然就进攻击范围了）
         moveTarget = nextCell;
         state = State.Moving;
     }
@@ -928,33 +958,31 @@ public class EnemyAI : MonoBehaviour
         //     · 那节蛇还够得着吗？  → 跑远了就重新找（蛇在滑行，可能暂时"够不着"）
         //   不设粘性、不设最短啃咬时间 —— 蛇一让开敌人立刻就走（PvZ 式）。
 
-        // ① 路线走完了 / 没有路线 → 交给主决策
+        // ② 路线走完了 / 没有路线 → 交给主决策
         if (pathIndex >= path.Count)
         {
             RequestNext();
             return;
         }
 
-        Vector2Int targetCell = path[pathIndex];
-
-        // ② 路线下一格已经不是蛇了（蛇走开 / 被咬断）→ 立刻回去走路
-        if (!snake.Occupies(targetCell))
+        // ③ 每帧重新在攻击范围内找蛇（世界坐标距离）
+        //   【为什么不用"路线下一格还是不是蛇"】蛇自由移动后不在格心，
+        //   那个判定会时真时假 → 敌人一会儿咬一会儿回去走路，来回抽搐 ✗
+        //   改成"够得着就继续咬，够不着就回去走路"，行为稳定 ✓
+        if (!TryFindBiteTargetInRange(out biteTargetIndex))
         {
+            // 攻击范围内已经没有蛇了 → 回去走路
             RequestNext();
-            return;
-        }
-
-        // ③ 重新锁定"那一格上的蛇节点"（每帧都查：蛇会滑行，索引也可能因断裂而失效）
-        if (!TryFindBiteTargetOnCell(targetCell, out biteTargetIndex))
-        {
-            // 逻辑上那格有蛇，但视觉上还够不着（滑行中）→ 原地等下一帧
-            // 不调用 RequestNext：否则会在"等"和"走"之间反复切换
             return;
         }
 
         // ④ 面朝目标（用视觉位置，和玩家看到的一致）
         IReadOnlyList<SnakeNode> nodes = snake.Nodes;
-        Vector3 targetPos = nodes[biteTargetIndex].view.transform.position;
+        if (biteTargetIndex < 0 || biteTargetIndex >= nodes.Count) { RequestNext(); return; }
+
+        Vector3 targetPos = nodes[biteTargetIndex].view != null
+            ? nodes[biteTargetIndex].view.transform.position
+            : nodes[biteTargetIndex].viewWorldPos;
         FaceTowards(targetPos - transform.position);
 
         // ⑤ 按固定节拍咬
@@ -980,6 +1008,63 @@ public class EnemyAI : MonoBehaviour
     ///   所以要求：**视觉位置**到我 的水平距离 ≤ biteReach 才允许咬。
     ///
     /// 返回 true 时 nodeIndex 是那一节的索引（给 DamageNodeByIndex 用）。
+    /// </summary>
+    /// <summary>
+    /// 在**攻击半径内**找最近的一节蛇（世界坐标距离），找到就返回它的节点索引。
+    ///
+    /// 【为什么改成这个，替代 TryFindBiteTargetOnCell】
+    ///   蛇自由移动后位置是连续世界坐标，不再落在格心。
+    ///   "某格有没有蛇"这种判定会因为蛇在两格之间而时真时假 ✗
+    ///   直接扫距离：每帧问一次"我够得着哪一节"，够得着就咬，简单可靠 ✓
+    ///
+    /// 【为什么选最近的那节】
+    ///   敌人视觉上正对着哪节就咬哪节，符合直觉；也避免"咬到远处那节"的怪异感。
+    ///
+    /// 【为什么只用 XZ 距离】
+    ///   地面是平的，蛇身和敌人都在同一高度附近；带 Y 会因为方块被抬高而引入固定偏差 ✗
+    /// </summary>
+    bool TryFindBiteTargetInRange(out int nodeIndex)
+    {
+        nodeIndex = -1;
+
+        IReadOnlyList<SnakeNode> nodes = snake.Nodes;
+        if (nodes == null || nodes.Count == 0) return false;
+
+        Vector3 myPos = transform.position;
+        float bestSqr = biteReach * biteReach;
+        int best = -1;
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            SnakeNode node = nodes[i];
+            if (node == null) continue;
+
+            // 用连续世界位置（自由移动下这才是真实位置）；没有就退回 transform
+            Vector3 p = node.view != null ? node.view.transform.position : node.viewWorldPos;
+
+            float dx = p.x - myPos.x;
+            float dz = p.z - myPos.z;
+            float sqr = dx * dx + dz * dz;
+
+            if (sqr > bestSqr) continue;   // 超出攻击半径
+
+            bestSqr = sqr;
+            best = i;
+        }
+
+        if (best < 0) return false;
+
+        nodeIndex = best;
+        if (logAnimation)
+        {
+            Debug.Log($"[啃咬] {name}: 攻击范围内锁定节点 {best}，距离 {Mathf.Sqrt(bestSqr):F2}");
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 【已废弃，保留供旧逻辑调用】按格子找蛇节点。
+    /// 蛇自由移动后位置不再对齐格子，这个判定会不稳定，已被 TryFindBiteTargetInRange 取代。
     /// </summary>
     bool TryFindBiteTargetOnCell(Vector2Int cell, out int nodeIndex)
     {

@@ -135,7 +135,7 @@ MonoBehaviour:
   hitFlashDuration: 0.1
   biteDamage: 0.5
   biteInterval: 1.5
-  biteReach: 1.3
+  biteReach: 1.55
   biteReleaseDistance: 1.4
   coreDamage: 1
   coreAttackInterval: 1
