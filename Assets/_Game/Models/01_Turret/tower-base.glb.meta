@@ -27,10 +27,5 @@ ScriptedImporter:
   assetDependencies:
   - type: 1
     originalUri: Assets\_Game\Models\01_Turret\Textures\colormap.png
-    assetPath: 
-  reportItems:
-  - type: 0
-    code: 43
-    messages:
-    - Couldn't load texture at Assets\_Game\Models\01_Turret\Textures\colormap.png
-    - 0
+    assetPath: Assets\_Game\Models\01_Turret\Textures\colormap.png
+  reportItems: []

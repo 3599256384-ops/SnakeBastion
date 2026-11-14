@@ -61,6 +61,10 @@ public class TurretSystem : MonoBehaviour
     [SerializeField] float projectileScale = 0.18f;   // 子弹大小（世界单位）；比蛇身方块 0.9 小得多才像子弹
     [SerializeField] int prewarmCount = 12;           // 开局预热几颗：避免“第一次开火”那一帧才创建物体
     [SerializeField] Color projectileColor = new Color(1f, 0.85f, 0.2f); // 子弹颜色（金，与炮塔同色）
+    // 【是否给子弹染色】用了带贴图/自发光的美术子弹时关掉 ——
+    //   旧的 TintBullet 会把整个材质盖成纯金色，紫水晶球会变成一颗金球 ✗
+    //   程序化方块子弹仍需染色（它本身没颜色）。
+    [SerializeField] bool tintProjectile = true;
     [SerializeField] float projectileMaxLifetime = 3f; // 存活上限（秒）：目标没了也不会永远飞
 
     [Header("曳光（调试用）")]
@@ -123,6 +127,25 @@ public class TurretSystem : MonoBehaviour
             SnakeNode node = nodes[i];
             if (node.type != SnakeNodeType.Tower) continue; // 普通蛇身：跳过
 
+            Vector3 towerPos = node.view != null ? node.view.transform.position : transform.position;
+
+            // ---- ① 先找目标并写瞄准方向（每帧都做，跟冷却无关）----
+            //   【为什么冷却中也要写】炮塔应该"持续盯着敌人"，而不是开火瞬间才转头 ✗
+            //   没目标就清掉 hasAim，让 SnakeController 回落到"跟随蛇身朝向"。
+            EnemyAI target = FindTarget(towerPos);
+            if (target != null)
+            {
+                Vector3 to = target.transform.position - towerPos;
+                to.y = 0f;
+                node.hasAim = to.sqrMagnitude > 0.000001f;
+                if (node.hasAim) node.aimDir = to.normalized;
+            }
+            else
+            {
+                node.hasAim = false;
+            }
+
+            // ---- ② 冷却结算 ----
             // 冷却先走时间，再判断能不能开火：
             // 这样“这段时间没目标”的炮塔冷却一直是冷的，目标一进射程就立刻开火，
             // 而不是还要再白等一个射击间隔。
@@ -132,11 +155,10 @@ public class TurretSystem : MonoBehaviour
                 continue;
             }
 
-            EnemyAI target = FindTarget(node.view != null ? node.view.transform.position : transform.position);
             if (target == null) continue; // 射程内没有敌人：保持冷却为 0，等目标进来
 
             node.fireCooldown = interval;
-            Fire(node, target);
+            Fire(node, i, target);
         }
     }
 
@@ -189,14 +211,19 @@ public class TurretSystem : MonoBehaviour
     /// <summary>
     /// 开火：从对象池取一颗子弹，从炮塔位置朝目标发射。
     /// 注意伤害不在这一刻结算了 —— 改由子弹命中时结算（见 TurretProjectile）。
-    /// tower：开火的炮塔节点；target：目标敌人。
+    /// tower：开火的炮塔节点；nodeIndex：它在蛇身列表里的索引（用于取炮台枪口位置）；
+    /// target：目标敌人。
     /// </summary>
-    void Fire(SnakeNode tower, EnemyAI target)
+    void Fire(SnakeNode tower, int nodeIndex, EnemyAI target)
     {
         if (projectileTemplate == null || tower.view == null) return;
 
-        // 枪口位置 = 节点方块的实际世界位置（已包含贴地抬高，见 SnakeController.GridWorld）
-        Vector3 muzzle = tower.view.transform.position;
+        // 枪口位置 = 炮台模型的实际世界位置。
+        // 【为什么不再用蛇身节点位置】炮台是挂在蛇身之上的独立物体
+        //   （SnakeController.turretViews，带底座抬高），
+        //   从蛇身表面发子弹会看起来"从身体里钻出来"✗
+        //   这里问蛇要炮台位置，才是玩家看到的枪口 ✓
+        Vector3 muzzle = snake.GetTurretMuzzle(nodeIndex);
 
         GameObject bullet = SimplePool.Get(projectileTemplate, muzzle, Quaternion.identity);
         if (bullet == null) return;
@@ -228,9 +255,12 @@ public class TurretSystem : MonoBehaviour
         }
     }
 
-    /// <summary>给子弹上色（金）：用 MaterialPropertyBlock 覆盖材质颜色，不复制材质实例（同 SnakeController）。</summary>
+    /// <summary>给程序化方块子弹上色（金）：用 MaterialPropertyBlock 覆盖颜色，不复制材质实例。</summary>
     void TintBullet(GameObject bullet)
     {
+        // 【美术子弹跳过】crystal_orb 这类模型自带材质，染成纯色会毁掉它 ✗
+        if (!tintProjectile) return;
+
         Renderer r = bullet.GetComponent<Renderer>();
         if (r == null) return;
 

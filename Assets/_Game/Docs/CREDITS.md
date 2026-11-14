@@ -20,6 +20,23 @@
 | Modular SciFi MegaKit (Standard) | Quaternius | https://quaternius.com/packs/modularscifimegakit.html | CC0 1.0 | 基地外圈科幻点缀（平台/墙/柱/设备） | 2026-11-05 |
 | Ground068 (2K PBR) | ambientCG | https://ambientcg.com/a/Ground068 | CC0 1.0 | 地面材质（Color / Normal / Roughness / AO） | 2026-11-04 |
 
+## 具体模型清单（本期新增）
+
+| 模型文件 | 所属资源包 | 用于 | 备注 |
+|---|---|---|---|
+| `pipe_straight.glb` | Kenney Space Kit (CC0) | `Snake_Joint.prefab` 蛇身关节 | 缩放 (0.32, 0.32, 0.45) |
+| `detail-crystal.glb` | Kenney Tower Defense Kit (CC0) | `EnergyOrb.prefab` 能量球 | 备选：`detail-crystal-large` / `tower-round-crystals` |
+| `weapon-turret.glb` | Kenney Tower Defense Kit (CC0) | `Snake_Turret.prefab` 蛇身炮台 | 候选：`weapon-cannon` / `tower-round-top-a` / `tower-square-top-a` |
+| `weapon-ammo-cannonball.glb` | Kenney Tower Defense Kit (CC0) | 子弹备选（备用） | 暂未接入 |
+| `magic_orb.glb` | 玩家提供（下载自网络，来源/作者待补） | `EnergyOrb.prefab` 能量球 | 21MB，纹理全部内嵌，带骨骼动画；缩放 1.6 |
+| `crystal_orb.glb` | **Crystal Orb by tamminen**（Sketchfab） | `Bullet_Crystal.prefab` 炮塔子弹 | **CC BY（必须署名）**；678KB，纹理内嵌，带 2 个动画；缩放 0.07 |
+| `tower-base.glb` | Kenney Tower Defense Kit (CC0) | `Snake_Turret.prefab` 炮塔底座 | 缩放 0.6，填掉炮台悬空 |
+
+> ### ⚠ 署名要求（答辩必查）
+> - **`Crystal Orb` by `tamminen`（Sketchfab，CC BY）**：**必须署名作者**，商业使用允许。
+>   建议在游戏"关于/资源来源"和报告里写：`Crystal Orb by tamminen, licensed under CC BY (via Sketchfab)`。
+> - **`magic_orb.glb`**：来源/作者/许可**仍待补**，请确认后补上。
+
 ## 许可说明
 - **CC0 1.0**：公共领域贡献，可商用、可修改、无需署名（仍建议署名）。
 - **CC-BY 3.0/4.0**：可商用、可修改，**必须署名**（如 Game-icons.net 需写作者名）。

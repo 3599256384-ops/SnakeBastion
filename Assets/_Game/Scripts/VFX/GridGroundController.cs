@@ -59,8 +59,10 @@ public class GridGroundController : MonoBehaviour
     [SerializeField] Color lineDarkenFactor = new Color(0.55f, 0.5f, 0.42f, 1f);
     // 线宽：0.012 = 一个格子的 1.2%，1080p 下约 1.5~2 像素（细但看得见）
     [Range(0.001f, 0.1f)][SerializeField] float lineWidth = 0.012f;
-    // 压暗强度：0.35 = 线比地面暗 35%（淡淡的，不抢眼）
-    [Range(0f, 1f)][SerializeField] float lineOpacity = 0.35f;
+    // 压暗强度：0 = 完全不画格线（格子逻辑已取消，玩家要求去掉视觉格线）✓
+    //   之前 0.35 是"淡淡的阴影缝"；现在改为 0，地面保持纯 PBR 泥土。
+    //   想找回淡淡的格子感，改回 0.2~0.35 即可。
+    [Range(0f, 1f)][SerializeField] float lineOpacity = 0f;
     // 柔化宽度：越小线越锐利
     [Range(0.0001f, 0.05f)][SerializeField] float lineSoftness = 0.004f;
 

@@ -36,12 +36,18 @@ public class EnergyManager : MonoBehaviour
     [Header("依赖")]
     [SerializeField] GridManager grid;
     [SerializeField] SnakeController snake;
+    [SerializeField] CoreManager core;           // 核心基地：能量球不能刷在基地里/贴边
     [SerializeField] GameObject orbPrefab;   // 能量球视觉预制体（发光小球）
     [SerializeField] Transform orbsRoot;     // 能量球父物体，留空自动创建
 
     [Header("能量球配置")]
     [SerializeField] int orbCount = 20;         // 场上同时存在的能量球数量（大地图 20 个，保证补给）
     [SerializeField] float respawnDelay = 3f;  // 被吃掉后多少秒重新生成
+
+    // 距地图边缘多少格以内不刷球（视角能自由偏移后，边缘的球会显得"飘在地图外"）
+    [SerializeField] int edgeMargin = 2;
+    // 核心基地外再留几格缓冲（球不该贴着基地生成，会和建筑/敌人挤在一起）
+    [SerializeField] int coreBuffer = 1;
 
     [Header("视觉动画")]
     [SerializeField] float spinSpeed = 120f;       // 自转速度（度/秒）
@@ -76,6 +82,9 @@ public class EnergyManager : MonoBehaviour
 
     void Start()
     {
+        // 场景是加 core 字段之前建的，序列化里没有值 → 运行时兜底找一次
+        if (core == null) core = FindObjectOfType<CoreManager>();
+
         if (orbsRoot == null)
         {
             var go = new GameObject("EnergyOrbsRoot");
@@ -195,28 +204,54 @@ public class EnergyManager : MonoBehaviour
     }
 
     /// <summary>
-    /// 收集所有“空闲格子”（不在蛇身、不与其他球重叠），随机返回一个。
-    /// 用“收集全部再随机”而不是“随机试几次”，保证蛇很长时也一定能找到。
+    /// 收集所有"空闲格子"，随机返回一个。
+    /// 用"收集全部再随机"而不是"随机试几次"，保证蛇很长时也一定能找到。
+    ///
+    /// 【本次新增 3 层限制】（玩家反馈：球会刷到地图外和核心区域）
+    ///   ① 地图边缘 edgeMargin 格以内不刷 —— 视角能自由偏移后，边缘球会显得飘在地图外
+    ///   ② 核心基地本身（3×3）不刷
+    ///   ③ 基地外 coreBuffer 圈也不刷 —— 避免和建筑/进攻敌人挤在一起
     /// </summary>
     Vector2Int FindFreeCell()
     {
         var free = new List<Vector2Int>();
         // 注意：这里每次生成才 new 一个列表（约 3 秒一次），GC 可忽略；
-        // 若是每帧执行的“热路径”，应把列表提为字段复用，避免反复分配（GC 优化）。
+        // 若是每帧执行的"热路径"，应把列表提为字段复用，避免反复分配（GC 优化）。
 
-        for (int x = 0; x < grid.Width; x++)
+        int m = Mathf.Max(0, edgeMargin);
+        int b = Mathf.Max(0, coreBuffer);
+
+        for (int x = m; x < grid.Width - m; x++)
         {
-            for (int y = 0; y < grid.Height; y++)
+            for (int y = m; y < grid.Height - m; y++)
             {
                 var p = new Vector2Int(x, y);
-                if (snake.Occupies(p)) continue;   // 避开蛇身
-                if (IsOtherOrbAt(p)) continue;     // 避开其他能量球
+                if (!grid.IsInside(p)) continue;      // 双保险：越界格直接跳过
+                if (snake.Occupies(p)) continue;      // 避开蛇身
+
+                // ---- 核心基地及外圈缓冲 ----
+                if (core != null && NearCore(p, b)) continue;
+
+                if (IsOtherOrbAt(p)) continue;        // 避开其他能量球
                 free.Add(p);
             }
         }
 
-        if (free.Count == 0) return new Vector2Int(-1, -1); // 用 -1 表示“无空格”
+        if (free.Count == 0) return new Vector2Int(-1, -1); // 用 -1 表示"无空格"
         return free[UnityEngine.Random.Range(0, free.Count)];
+    }
+
+    /// <summary>
+    /// 格子是否落在"核心基地 + 外圈 buffer 格"范围内。
+    /// 【为什么不用 IsAdjacentToCore】那个只判 1 圈且专门给敌人用；
+    ///   这里 buffer 可调，用包围盒判断更直接：基地 3×3 的 AABB 往四边各扩 buffer 格。
+    /// </summary>
+    bool NearCore(Vector2Int p, int buffer)
+    {
+        // 基地中心格 + 半径（3×3 基地半径 1 格，再外扩 buffer）
+        Vector2Int c = core.ResolveCoreGrid();
+        int half = core.BaseSize / 2 + buffer;   // 3×3 → half = 1 + buffer
+        return Mathf.Abs(p.x - c.x) <= half && Mathf.Abs(p.y - c.y) <= half;
     }
 
     /// <summary>是否已有别的（在场上的）能量球占据格子 p。</summary>

@@ -113,6 +113,28 @@ public class FollowCamera : MonoBehaviour
     // 而是合并成"每 0.08 秒最多抖一次"，观感上更像持续的射击震动，而不是抽搐。
     [SerializeField] float fireShakeInterval = 0.08f;
 
+    [Header("右键拖动视角（临时环绕）")]
+    // 【设计原则：只做"叠加"，不改动你已经调好的自动跟随】
+    //   自动跟随（FocusPoint 的边界夹取 / 死区 / SmoothDamp）整段照常运行，永远不关；
+    //   按住右键只给"相机相对注视点的方向"加一个临时偏移（orbitYaw / orbitPitch），
+    //   松开后这个偏移平滑回到 0 —— 也回到你现在的默认跟随视角。
+    //   所以：跟随目标、边界、死区、缩放、震动全部不受影响，只是"镜头挂的角度"临时偏了。
+    [Tooltip("每像素鼠标位移对应多少度水平环绕。0.25 左右较跟手")]
+    [SerializeField] float orbitYawSensitivity = 0.25f;
+    [Tooltip("每像素鼠标位移对应多少度俯仰。0.18 左右，比水平稍钝避免晕")]
+    [SerializeField] float orbitPitchSensitivity = 0.18f;
+    [Tooltip("俯角下限（度）：越小越接近平视。15° 保证相机始终俯视地面、不会翻上去仰头看天；"
+           + "若想连画面上缘都不露出天空，调大到 ≥ 相机垂直 FOV 的一半（默认 FOV 60 → 30°）")]
+    [SerializeField] float orbitMinPitch = 15f;
+    [Tooltip("俯角上限（度）：越大越接近垂直俯视/钻地。给 85° 保证不会入地")]
+    [SerializeField] float orbitMaxPitch = 85f;
+    [Tooltip("拖动中位置平滑时间（秒）：越小越跟手；0.02 基本紧跟鼠标")]
+    [SerializeField] float dragSmoothTime = 0.02f;
+    [Tooltip("拖动中朝向平滑时间（秒）：0.03 让镜头紧跟但不瞬移")]
+    [SerializeField] float dragRotateSmoothTime = 0.03f;
+    [Tooltip("松开右键后，视角回正的平滑时间常数（秒）。0.18 顺滑且不拖沓")]
+    [SerializeField] float returnSmoothTime = 0.18f;
+
     Transform tr;
     float currentDistance;        // 平滑后的实际距离（distance 是玩家滚轮设定的目标距离）
     float distanceVelocity;       // Vector3/float SmoothDamp 需要的外部速度缓存
@@ -124,6 +146,14 @@ public class FollowCamera : MonoBehaviour
     float shakeTimer;             // 剩余时间
     float shakeSeed;              // 每次震动的随机相位，避免每次都走同一条抖动轨迹
     float nextFireShakeTime;      // 下一次允许“开火震动”的时刻（节流用，见 fireShakeInterval）
+
+    // —— 右键拖动视角状态 ——
+    // 用"偏移"而不是直接改 pitch/yaw：pitch/yaw 是你在 Inspector 里调好的默认值，
+    // 运行时不覆盖它们，松开右键后偏移归零 = 视角精确回到默认，绝不漂移。
+    float orbitYaw;               // 当前水平环绕偏移（度），右键拖动时累积
+    float orbitPitch;             // 当前俯仰偏移（度），右键拖动时累积
+    bool rightHeld;               // 右键是否按住（用于区分"拖动中"和"回正中"）
+    Vector2 lastMousePos;         // 上一帧鼠标位置：按下时先记录，避免第一帧把"按下前移动的距离"当成一次大跳变
 
     void OnEnable()
     {
@@ -178,6 +208,8 @@ public class FollowCamera : MonoBehaviour
     {
         tr = transform;
 
+        ValidateOrbitParams();
+
         currentDistance = Mathf.Clamp(distance, minDistance, maxDistance);
         distance = currentDistance;
 
@@ -201,14 +233,20 @@ public class FollowCamera : MonoBehaviour
         if (target == null) { enabled = false; return; } // 目标被销毁：停掉，别每帧报空引用
 
         ReadZoom();
+        ReadOrbitInput();   // 右键拖动：只累积一个"角度偏移"，不动 FocusPoint/边界/死区
 
         Vector3 focus = FocusPoint();
         Vector3 desired = focus + OffsetDirection() * currentDistance;
-        tr.position = Vector3.SmoothDamp(tr.position, desired, ref positionVelocity, smoothTime);
+
+        // 拖动中用更小的平滑时间：镜头紧跟鼠标（跟手）；松开后恢复你在 Inspector 里调好的默认值。
+        // 注意：只是切换时间常数，SmoothDamp 的 velocity 状态不重置，所以切换瞬间不会跳变。
+        float posSmoothTime = rightHeld ? dragSmoothTime : smoothTime;
+        tr.position = Vector3.SmoothDamp(tr.position, desired, ref positionVelocity, posSmoothTime);
 
         // 朝向也做平滑：位置被 SmoothDamp 拖慢时，若朝向瞬时对齐会让人感觉相机在“甩头”
         Quaternion desiredRot = Quaternion.LookRotation(focus - tr.position, Vector3.up);
-        float rotT = 1f - Mathf.Exp(-Time.deltaTime / Mathf.Max(0.0001f, rotateSmoothTime));
+        float rotTau = rightHeld ? dragRotateSmoothTime : rotateSmoothTime;
+        float rotT = 1f - Mathf.Exp(-Time.deltaTime / Mathf.Max(0.0001f, rotTau));
         tr.rotation = Quaternion.Slerp(tr.rotation, desiredRot, rotT);
 
         // 震动放在最后：它只在“最终位置上”叠一个临时偏移，不参与 SmoothDamp，
@@ -264,6 +302,111 @@ public class FollowCamera : MonoBehaviour
 
         // 平滑逼近目标距离，避免滚一格画面“跳”一下
         currentDistance = Mathf.SmoothDamp(currentDistance, distance, ref distanceVelocity, zoomSmoothTime);
+    }
+
+    /// <summary>
+    /// 兜底修正"旧场景里不存在的新序列化字段"。
+    ///
+    /// 【为什么要做】本脚本是后加到已有场景上的；类头注释里记过同一个坑：新字段在
+    /// 场景 YAML 里没有对应条目，Unity 反序列化时会给值类型字段填 0（而不是代码里的默认值）。
+    /// 如果 orbitMinPitch/orbitMaxPitch 变成 0，ReadOrbitInput 的夹取会把有效俯角压到 0
+    /// → 相机平视看天，正好违反"不能看天/入地"的要求。这里在 Start 里把它们拉回安全值。
+    /// 注意：脚本默认值在 Inspector 新建组件时是正常的，这个兜底只影响旧场景已有的组件实例。
+    /// </summary>
+    void ValidateOrbitParams()
+    {
+        // 下限/上限任一失效就恢复成代码默认值；同时保证 min < max。
+        if (orbitMinPitch <= 0f) orbitMinPitch = 15f;
+        if (orbitMaxPitch <= 0f) orbitMaxPitch = 85f;
+        if (orbitMinPitch > orbitMaxPitch)
+        {
+            float t = orbitMinPitch; orbitMinPitch = orbitMaxPitch; orbitMaxPitch = t;
+        }
+
+        // 灵敏度为 0 时右键拖动完全没反应（同样可能是旧场景还原成 0），给回默认值。
+        if (orbitYawSensitivity <= 0f) orbitYawSensitivity = 0.25f;
+        if (orbitPitchSensitivity <= 0f) orbitPitchSensitivity = 0.18f;
+
+        // 时间常数 ≤ 0 会让 Mathf/Exp 除零或平滑失效，拉回安全值。
+        if (dragSmoothTime <= 0f) dragSmoothTime = 0.02f;
+        if (dragRotateSmoothTime <= 0f) dragRotateSmoothTime = 0.03f;
+        if (returnSmoothTime <= 0f) returnSmoothTime = 0.18f;
+    }
+
+    /// <summary>
+    /// 右键拖动环绕（临时视角偏移）+ 松开后回正。
+    ///
+    /// 【帧率无关怎么做到的】
+    ///   1) 拖动量来自"每帧鼠标像素位移"(Input.mousePosition 的差值)，这是一帧内真实发生的位移，
+    ///      不是"每秒速度 × dt"。同一段鼠标移动，60 帧和 144 帧累积出的总角度相同 → 与帧率无关。
+    ///   2) 松开后的回正用指数平滑：factor = 1 - Exp(-dt / tau)。
+    ///      这是"每秒衰减到 1/e"的连续衰减，任意帧率下相同真实时间的回正程度一致 → 帧率无关。
+    ///      （对比直接写 lerp(a, b, 0.1f)：每帧衰减 10%，帧率越高回得越快 ✗）
+    ///
+    /// 【为什么"自动跟随一直都在"】
+    ///   这里只改 orbitYaw / orbitPitch 两个"角度偏移"，从不关闭跟随、不换注视点、不碰边界夹取。
+    ///   FocusPoint() 照常每帧算蛇头位置并夹到地图内，SmoothDamp 照常跟随 —— 唯一变化是
+    ///   OffsetDirection() 用 (pitch+偏移, yaw+偏移) 摆相机。松开后偏移归 0，精确回到默认视角。
+    ///
+    /// 【不能看天 / 不能入地】
+    ///   把"最终俯角" = pitch + orbitPitch 夹在 [orbitMinPitch, orbitMaxPitch]：
+    ///     · 下限（如 15°）：相机始终保持俯视，不会低到平视、更不会翻上去仰头看天。
+    ///       注：15° 时画面上缘可能仍看得到远处地平线/天空（取决于 FOV），这是"镜头方向不朝天"
+    ///       与"画面完全不露天空"的区别；要后者把下限调到 ≥ FOV/2（默认 60° FOV → 30°）。
+    ///     · 上限（如 85°）：不会垂直向下钻进地面。
+    ///   注意夹的是"叠加后的绝对角度"，所以即使你以后把默认 pitch 调大调小，约束依旧成立。
+    /// </summary>
+    void ReadOrbitInput()
+    {
+        // 旧版 Input Manager（项目 activeInputHandler=0），与 ReadZoom 的 Input.mouseScrollDelta 同一套。
+        // 【为什么用 GetMouseButton(1) 当"每帧唯一真相源"，不用 Down/Up 事件配对】
+        //   若玩家在窗口外松开右键，Up 事件会丢失 → 用 Down/Up 维护的 held 会永远卡在 true（视角再也回不去）。
+        //   改成每帧直接读"当前是否按住"：不管中间发生过什么，松开后的下一帧必然进入回正，天然稳健。
+        bool held = Input.GetMouseButton(1);
+
+        if (held && !rightHeld)
+        {
+            // 刚按下这一帧：先锚定鼠标位置。否则 delta 会把"按下前那一刻到本帧"的移动
+            // 当成一次拖动，镜头会突然猛地跳一下。
+            // (Vector2) 显式转换：Input.mousePosition 是 Vector3，这里只需要屏幕平面的 x/y。
+            lastMousePos = (Vector2)Input.mousePosition;
+        }
+        rightHeld = held;
+
+        if (rightHeld)
+        {
+            Vector2 mouse = (Vector2)Input.mousePosition;
+            Vector2 delta = mouse - lastMousePos;   // 本帧真实像素位移（帧率无关，见方法头注释）
+            lastMousePos = mouse;
+
+            // 方向按实测手感逐轴调整（两轴符号不同，是分别试出来的）：
+            //   · 水平：鼠标右移 → 视角向右环绕（+yaw），"跟着镜头转"；
+            //   · 俯仰：鼠标上移 → 俯角变小（更平视），"抓住场景拖动"。
+            // 灵敏度数值不变，只是符号；夹取/回正/跟随逻辑完全不受影响。
+            orbitYaw += delta.x * orbitYawSensitivity;
+            orbitPitch -= delta.y * orbitPitchSensitivity;
+
+            // 关键：夹"默认 pitch + 偏移"，保证不会看天/入地。
+            // orbitPitch = Clamp(pitch+orbitPitch, min, max) - pitch  ⇒  绝对角度被限位，默认 pitch 保持不动。
+            float minP = Mathf.Min(orbitMinPitch, orbitMaxPitch);
+            float maxP = Mathf.Max(orbitMinPitch, orbitMaxPitch);
+            orbitPitch = Mathf.Clamp(pitch + orbitPitch, minP, maxP) - pitch;
+
+            // yaw 不设限（水平 360° 环绕是合理的，也不会看到天/地）；避免数值无限增大即可。
+            if (orbitYaw > 360f || orbitYaw < -360f)
+                orbitYaw = Mathf.Repeat(orbitYaw + 180f, 360f) - 180f;
+        }
+        else
+        {
+            // 松手后的回正：指数平滑，帧率无关。
+            // 用足够小的阈值直接归零，避免"永远差一点点"导致每帧都在算、也避免残留偏移让视角慢慢歪。
+            float tau = Mathf.Max(0.0001f, returnSmoothTime);
+            float k = 1f - Mathf.Exp(-Time.deltaTime / tau);
+            orbitYaw = Mathf.Lerp(orbitYaw, 0f, k);
+            orbitPitch = Mathf.Lerp(orbitPitch, 0f, k);
+            if (Mathf.Abs(orbitYaw) < 0.01f) orbitYaw = 0f;
+            if (Mathf.Abs(orbitPitch) < 0.01f) orbitPitch = 0f;
+        }
     }
 
     /// <summary>
@@ -404,6 +547,10 @@ public class FollowCamera : MonoBehaviour
             ? cam.aspect
             : (Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f);
 
+        // 【右键拖动时仍用"默认 pitch"，刻意不用 pitch+orbitPitch】
+        //   边界夹取描述的是"画面覆盖多大地面"，属于自动跟随的基础几何，应保持稳定。
+        //   若随拖动改用有效角度：俯角被拖小时 farZ 会爆炸式变大 → limit 变负 → 相机被钉死在中心，
+        //   拖动反而卡住不动。固定用默认 pitch，右键期间边界行为与你调好的一致，只是镜头角度临时偏了。
         float pitchRad = Mathf.Clamp(pitch, 1f, 89f) * Mathf.Deg2Rad;
         float s = Mathf.Sin(pitchRad);
         float c = Mathf.Cos(pitchRad);
@@ -457,6 +604,16 @@ public class FollowCamera : MonoBehaviour
     /// 相机本地后方 = -本地前向，而相机是沿本地前向看注视点的，
     /// 所以这个方向正好是“从注视点指向相机”，相机位置 = 注视点 + 该方向 × 距离。
     /// 例：pitch=58 时该方向 ≈ (0, 0.85, -0.53)，即相机在注视点的后上方。
+    ///
+    /// 【右键拖动叠加】这里用"默认角度 + 临时偏移"作为有效角度。
+    /// pitch/yaw 是 Inspector 里调好的默认值，运行时绝不覆盖；orbitYaw/orbitPitch 只在按住右键时非零，
+    /// 松开后平滑回到 0 —— 于是 OffsetDirection 自动回到默认方向，视角精确复位。
+    /// 这一行是整个功能与"自动跟随"唯一的交汇点：其余（FocusPoint/边界/死区/缩放/震动）全部不变。
     /// </summary>
-    Vector3 OffsetDirection() => Quaternion.Euler(pitch, yaw, 0f) * Vector3.back;
+    Vector3 OffsetDirection()
+    {
+        float effectivePitch = pitch + orbitPitch;
+        float effectiveYaw = yaw + orbitYaw;
+        return Quaternion.Euler(effectivePitch, effectiveYaw, 0f) * Vector3.back;
+    }
 }

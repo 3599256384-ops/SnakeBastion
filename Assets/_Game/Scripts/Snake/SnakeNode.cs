@@ -45,6 +45,16 @@ public class SnakeNode
     // 放在节点数据里而不是 TurretSystem 的字典里：节点增删（生长 / 被咬断）由蛇自己管理，
     // 冷却跟着节点走就不会出现“节点没了、字典里还留着一条记录”的泄漏。
     public float fireCooldown;
+    // 炮塔的**瞄准方向**（世界空间单位向量，只取 XZ 平面）。
+    // 【为什么放在节点里，而不是让 TurretSystem 直接改 transform.rotation】
+    //   炮塔的 position/rotation 每帧由 SnakeController.ApplyNodeTransforms 统一摆放
+    //   （因为它要跟着蛇身移动）；如果 TurretSystem 也去改 rotation，
+    //   两者会互相覆盖，出现"开火时朝向闪一下就回正"✗
+    //   所以：TurretSystem 只写这个"意图"，SnakeController 负责落地 ✓
+    // 【为什么用 Vector3 而不是 Transform 引用】节点被咬断时数据自动消失，不需要清理。
+    [NonSerialized] public Vector3 aimDir;
+    // 是否正在瞄准（false = 没目标，炮塔回落到跟随蛇身朝向）
+    [NonSerialized] public bool hasAim;
     [NonSerialized] public GameObject view;     // 对应的 3D 物体（不序列化）
     // 自由移动下这一节的**连续世界位置**（由轨迹采样得到）。
     // 【为什么不能只靠 transform.position】采样完还要"按身体链算朝向"，
@@ -60,13 +70,18 @@ public class SnakeNode
     //   动画状态跟着走就不会出现"节点没了、字典里还留一条"的泄漏 ✓
     [NonSerialized] public float growT = 1f;        // 生长进度 0→1；=1 表示已长成
     [NonSerialized] public Vector3 baseScale;       // 长成后的目标缩放（创建 view 时记下）
+    // 当前**实际显示**的缩放系数（相对 baseScale）。
+    // 【为什么单独存】生长动画和血量缩小会同时作用于缩放，
+    //   必须有一个"当前值"做指数平滑，否则两个系统各写各的会互相覆盖 ✗
+    //   1 = 满尺寸（满血且已长成）；越小越瘦。
+    [NonSerialized] public float displayScale = 1f;
 
     // 闪红期间记下的"原材质"：闪完要换回来。
     // 【为什么必须按节点存】头/身/尾用的是不同材质，统一用一个值会把角色颜色搞乱 ✗
     [NonSerialized] public Material flashOriginalMat;
 
     public SnakeNode(Vector2Int pos, GameObject view,
-                     SnakeNodeType type = SnakeNodeType.Normal, float hp = 3f)
+                     SnakeNodeType type = SnakeNodeType.Normal, float hp = 8f)
     {
         this.gridPos = pos;
         this.fromGridPos = pos; // 新建时“起点 = 终点”：新长出来的节直接出现在目标格，不需要滑行

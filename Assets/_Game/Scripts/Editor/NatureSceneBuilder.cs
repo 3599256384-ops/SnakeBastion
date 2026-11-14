@@ -102,8 +102,6 @@ public static class NatureSceneBuilder
         },
 
         // ===== 第 3 层：边缘外 5~8 格（大树，彻底挡住虚空）=====
-        // 最远只到 8 格：相机拉远时画面覆盖约 20 格，8 格内全在视野里；
-        // 再远就超出视野了（这是玩家反馈"树在相机外面看不到"的原因）。
         new Layer {
             minDist = 5f, maxDist = 8f, count = 420,
             models = new[] { "tree_default", "tree_pineTallA", "tree_pineRoundA",
@@ -111,7 +109,107 @@ public static class NatureSceneBuilder
             scaleMin = 1.3f, scaleMax = 1.9f,
             fillArea = false
         },
+
+        // ===== 第 4 层：8~14 格（远景，树更大）=====
+        // 【为什么要加这两层】玩家加了右键视角偏移后，相机能拉得更远、视角更自由，
+        //   原来只到 8 格的树会在远处露出"地图外的虚空"✗
+        //   继续往外铺并把树逐渐放大，边界就"消失在森林里"了 ✓
+        // 【为什么越远越大】透视会让远处物体看起来小，放大能补偿；
+        //   同时形成"近小远大"的层次，视线被层层树冠挡住，看不到地平线。
+        new Layer {
+            minDist = 8f, maxDist = 14f, count = 360,
+            models = new[] { "tree_default", "tree_pineTallA", "tree_oak", "tree_thin" },
+            scaleMin = 1.8f, scaleMax = 2.6f,
+            fillArea = false
+        },
+
+        // ===== 第 5 层：14~22 格（最远景，最大的树，封住地平线）=====
+        new Layer {
+            minDist = 14f, maxDist = 22f, count = 300,
+            models = new[] { "tree_default", "tree_pineTallA", "tree_oak" },
+            scaleMin = 2.5f, scaleMax = 3.6f,
+            fillArea = false
+        },
     };
+
+    /// <summary>
+    /// 设置天空盒：程序化生成一个"晴朗森林"渐变天空，不依赖外部贴图。
+    ///
+    /// 【为什么要天空盒】玩家加了右键视角偏移后，相机能抬头/拉远看到地平线以上，
+    ///   没有天空盒就是一片死黑或纯色，很突兀 ✗
+    ///
+    /// 【为什么用 Skybox/Procedural shader 而不是 6 面贴图】
+    ///   Unity 内置 Procedural 天空盒不需要任何贴图资源，改几个数值就能调出
+    ///   大气散射/太阳/地平线颜色，零资源依赖、体积为 0 ✓
+    /// </summary>
+    [MenuItem(MenuRoot + "11. 设置天空盒（森林渐变）", false, 11)]
+    public static void SetupSkybox()
+    {
+        if (!CheckEditable()) return;
+
+        Shader sh = Shader.Find("Skybox/Procedural");
+        if (sh == null)
+        {
+            Debug.LogError("【天空盒】找不到 Skybox/Procedural shader。");
+            return;
+        }
+
+        const string matPath = "Assets/_Game/Materials/Skybox_Forest.mat";
+        EnsureFolder("Assets/_Game/Materials");
+
+        Material mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+        if (mat == null)
+        {
+            mat = new Material(sh) { name = "Skybox_Forest" };
+            AssetDatabase.CreateAsset(mat, matPath);
+        }
+        else
+        {
+            mat.shader = sh;
+        }
+
+        // 天空颜色：天顶淡蓝、地面暗绿褐，和 PBR 泥土/植被场景协调
+        mat.SetColor("_SkyTint", new Color(0.52f, 0.68f, 0.82f, 1f));
+        mat.SetColor("_GroundColor", new Color(0.32f, 0.30f, 0.24f, 1f));
+        mat.SetFloat("_AtmosphereThickness", 0.85f);
+        mat.SetFloat("_SunSize", 0.02f);
+        mat.SetFloat("_SunSizeConvergence", 6f);
+        mat.SetFloat("_Exposure", 1.1f);
+        EditorUtility.SetDirty(mat);
+
+        RenderSettings.skybox = mat;
+        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox;
+        RenderSettings.ambientIntensity = 1f;
+
+        // 雾：让远景树逐渐融进天空，边界彻底"消失" ✓
+        RenderSettings.fog = true;
+        RenderSettings.fogMode = FogMode.Linear;
+        RenderSettings.fogColor = new Color(0.62f, 0.70f, 0.72f, 1f);
+        GridManager grid = Object.FindObjectOfType<GridManager>();
+        float mapSize = grid != null ? Mathf.Max(grid.Width, grid.Height) * grid.CellSize : 59f;
+        RenderSettings.fogStartDistance = mapSize * 0.75f;
+        RenderSettings.fogEndDistance = mapSize * 2.2f;
+
+        AssetDatabase.SaveAssets();
+        MarkDirty(mat);   // 复用文件里已有的辅助方法（内含 EditorSceneManager.MarkSceneDirty）
+
+        Debug.Log("【天空盒】已设置 ✓\n" +
+                  "  · Skybox/Procedural 渐变天空\n" +
+                  "  · 开启线性雾，远景树渐渐融进天空\n" +
+                  $"  · 雾 {RenderSettings.fogStartDistance:0.#} ~ {RenderSettings.fogEndDistance:0.#} 单位\n" +
+                  "请按 Ctrl+S 保存场景。");
+    }
+
+    /// <summary>确保文件夹存在（AssetDatabase 不会自动建父目录）。</summary>
+    static void EnsureFolder(string path)
+    {
+        if (AssetDatabase.IsValidFolder(path)) return;
+        string parent = System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
+        string leaf = System.IO.Path.GetFileName(path);
+        if (!AssetDatabase.IsValidFolder(parent)) EnsureFolder(parent);
+        AssetDatabase.CreateFolder(parent, leaf);
+    }
+
 
     /// <summary>
     /// 清理所有旧的场景装饰（围墙 + 自然植被）。

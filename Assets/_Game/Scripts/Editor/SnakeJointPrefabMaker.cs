@@ -22,10 +22,18 @@ public static class SnakeJointPrefabMaker
     const string SourcePath = "Assets/_Game/Models/13_Joint/pipe_straight.glb";
     const string PrefabPath = "Assets/_Game/Prefabs/Snake_Joint.prefab";
 
-    // 关节尺寸：Z 是 pipe_straight 的长轴（管道方向），决定"能盖住多长的缝"。
-    //   之前 (0.35, 0.35, 0.25) 的 Z 偏短，转弯时两节之间露出镂空 ✗
-    //   把 Z 拉长到 0.45，X/Y 略收一点保持细长感，关节就能自然连住两节 ✓
-    static readonly Vector3 JointScale = new Vector3(0.32f, 0.32f, 0.45f);
+    // 关节尺寸：Z 是 pipe_straight 的长轴（管道方向，模型原始长度 1.0）。
+    //
+    // 【为什么要拉到接近一整节】
+    //   关节放在"两节中点"，bodySpacing = 1.2（两节中心距离）。
+    //   之前 Z=0.45 只盖住中间一小段，两端各空 0.375 → 蛇身按血量缩小时就镂空 ✗
+    //   现在 Z=1.25 ≈ 节距 1.2 + 一点重叠，相邻关节首尾相接成一条连续脊柱，
+    //   不管蛇身怎么缩，中间始终有一根"骨头"连着 ✓
+    //
+    // 【为什么不是越长越好】转弯时关节是直的，太长会在弯道外侧戳出蛇身 ✗
+    //   1.25 是"盖满 + 略重叠"的平衡值；急弯露得多时再微增到 1.35。
+    // 【X/Y 保持细】0.32 让它是"骨"而不是"柱"，不会显得比蛇身还粗。
+    static readonly Vector3 JointScale = new Vector3(0.32f, 0.32f, 1.25f);
 
     // 关节离地高度（美术调到 0.2）
     const float JointHeight = 0.2f;
@@ -89,7 +97,7 @@ public static class SnakeJointPrefabMaker
         EditorUtility.SetDirty(saved);
 
         Debug.Log($"【关节】prefab 已生成：{PrefabPath}\n" +
-                  "  · 缩放 (0.32, 0.32, 0.45) 已写进 prefab：Z 加长后能盖住两节之间的缝\n" +
+                  "  · 缩放 (0.32, 0.32, 1.25) 已写进 prefab：Z≈节距，连成一整根蛇骨\n" +
                   "  · 高度 0.2 在 SnakeController 的 Joint Height 里调\n" +
                   "  · 下一步：执行菜单 32 把它接到蛇身上");
     }

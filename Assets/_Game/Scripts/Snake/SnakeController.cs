@@ -107,6 +107,26 @@ public class SnakeController : MonoBehaviour
     // 如果摆出来是"横着"的，把这个值改成 90 或 -90 即可 ✓
     [SerializeField] float jointYawOffset = 0f;
 
+    [Header("炮塔小炮台（挂在蛇身上）")]
+    // 【为什么是"额外挂一个小模型"，而不是替换整节蛇身】
+    //   蛇身节是链式跟随/关节/尺寸体系的一环，替换它会破坏整套已经调好的手感 ✗
+    //   额外挂一个独立小炮台，随节点位置移动，玩法与视觉完全解耦 ✓
+    [SerializeField] GameObject turretPrefab;
+    // 炮台相对蛇身节点的世界高度偏移。
+    // 【为什么从 0.35 降到 0.05】之前靠这个把炮台"抬起来"，结果悬空 ✗
+    //   现在 Snake_Turret.prefab 里带了实体底座（tower-base），空隙由底座填，
+    //   这里只留一点点防止和蛇身表面 Z-fighting ✓
+    [SerializeField] float turretHeight = 0.05f;
+    // 炮台缩放：0.7 = 比之前(0.5)稍大一点，挂在蛇身上更醒目、比例更好看
+    [SerializeField] float turretScale = 0.7f;
+    // 炮台朝向微调（度）：不同模型的长轴方向不同，摆歪了就调这个
+    [SerializeField] float turretYawOffset = 0f;
+
+    // 【炮塔瞄准转速】（度/秒）—— 0 = 瞬间对准（生硬），越大转得越快。
+    //   敌人换位/进入射程时，炮口按这个角速度转过去，而不是"啪"地跳过去 ✓
+    //   参考值：360 = 90° 用 0.25 秒，自然；720 = 更快更跟手；180 = 明显缓慢
+    [SerializeField] float turretAimTurnSpeed = 360f;
+
     [Header("自由移动（蛇蛇大作战式）")]
     // 【为什么加这套】格子接力移动每拍瞬间跳 90°，长条形分节模型必然在转角裂开：
     //   外侧张开、内侧重叠，任何朝向参数都补不平 ✗
@@ -119,29 +139,25 @@ public class SnakeController : MonoBehaviour
     [SerializeField] bool useFreeMovement = true;
 
     // 关掉自由移动时，回退到原来的格子接力（留一条退路，出问题一个开关切回去）
-    // 【移动速度为什么调小】转向慢 + 速度快 = 转弯半径大，身体要走一段长弧，
-    //   节与节的切向差会被放大。速度慢下来，同样的转速下弧更短、更贴合 ✓
     [SerializeField] float moveSpeed = 1.6f;            // 前进速度（世界单位/秒，1 格 = 1 单位）
 
-    // 【蛇头转向速度】（度/秒）—— 这是"整体慢"的关键参数。
-    //   越小转得越慢、轨迹越平缓、身体越不容易裂；但太小会跟不上操作。
-    //   【调参方向】如果还看到裂 → 调小（120 → 90）；如果觉得转向太迟钝 → 调大（180）
-    [SerializeField] float headTurnSpeed = 150f;
+    // 【蛇头转向速度】（度/秒）—— 坦克式 A/D 转向。
+    //   蛇自动前进、不能后退，所以 W/S 没有意义；只保留 A 左转 / D 右转。
+    //   按住 A/D 时蛇头以这个角速度持续旋转，松手就保持当前方向直行 —— 这才是"蛇"的操控 ✓
+    //   转得慢 → 轨迹平缓 → 各节切向差小 → 模型不裂 ✓
+    //   【调参方向】觉得转得慢 → 调大；急转时模型裂 → 调小
+    [SerializeField] float headTurnSpeed = 125f;
+
+    // 【转向输入平滑】把键盘的 -1 / 0 / 1 平滑成模拟量，
+    //   让"按下开始转 / 松手停止转"不生硬，接近摇杆的柔和感但不失响应。
+    [SerializeField] float turnInputSmooth = 10f;
 
     // 【已废弃】模型每节的旋转平滑速度。
-    //   上一版给每节加 Slerp 平滑，结果蛇头转完身体还在追 → 角度差拉大 → 反而更裂 ✗
-    //   正确做法是"平滑做在路径上（headTurnSpeed），每节瞬时对齐切线"。
+    //   给每节加 Slerp 会让蛇头转完身体还在追 → 角度差拉大 → 反而更裂 ✗
+    //   正确做法是"平滑做在路径上（headTurnSpeed 慢转），每节瞬时对齐切线"。
     //   保留不删：场景里存着旧值，也方便以后对比两种方案。
 #pragma warning disable 414
     [SerializeField] float turnModelSmooth = 12f;
-#pragma warning restore 414
-
-    // 【已废弃】转向输入平滑系数。
-    //   原方案是"左右转向的角速度"，需要把键盘 -1/0/1 平滑成模拟量。
-    //   现在改成 WASD 直接给目标方向（八方向），用 RotateTowards 限制转速，不再需要它。
-    //   保留不删：场景里可能存着旧值，也方便以后想回退到"坦克式左右转"时直接用。
-#pragma warning disable 414
-    [SerializeField] float turnInputSmooth = 10f;
 #pragma warning restore 414
     [SerializeField] float bodySpacing = 1.0f;         // 身体每节间距（世界单位）：= 1 格
     // 【身体跟随强度】越大贴得越紧。
@@ -157,8 +173,12 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float growAnimDuration = 0.35f;
     // 起始缩放比例：0 = 完全看不见（推荐），0.3 = 从一个小节开始冒出来
     [Range(0f, 1f)][SerializeField] float growStartScale = 0.05f;
-    // 是否也缩放 Y/Z（粗细）。关掉则只沿长轴拉长，粗细不变，更像"抽长"而不是"胀大"
+    // 【已废弃】是否也缩放 Y/Z（粗细）。
+    //   统一缩放计算里三轴一起用同一个系数（血量缩小需要整体变瘦才看得出来），
+    //   这个开关不再单独生效。保留不删：场景里存着旧值。
+#pragma warning disable 414
     [SerializeField] bool growAnimateThickness = false;
+#pragma warning restore 414
 
     [SerializeField] float trailMemory = 6f;           // 轨迹只保留"够身体用 + 这么多余量"的长度
     // 自碰撞豁免：蛇头身后这么多节不参与自碰撞判定。
@@ -181,6 +201,16 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float viewLerpSpeed = 16f;
 #pragma warning restore 414
     [SerializeField] float normalNodeHp = 3f;       // 普通蛇身节点血量；破坏者咬(1/秒)3秒断、普通兵啃(0.5/1.5秒)约9秒
+
+    [Header("血量视觉（受伤慢慢缩小）")]
+    // 【为什么用"尺寸"表达血量】玩家反馈：被打了不知道还剩多少血。
+    //   让蛇身按健康度逐渐缩小，一眼就能看出"这节快断了"，比闪红更有持续可读性 ✓
+    //   头 / 身 / 尾 都适用 —— 整条蛇的受损状态一目了然。
+    [SerializeField] bool useHpShrink = true;
+    // 血量降到 0 时缩到原尺寸的比例（0 = 完全消失，0.25 = 缩到 1/4 再被咬断）
+    [Range(0f, 0.6f)][SerializeField] float minHpScale = 0.15f;
+    // 缩放变化速度：越大跟得越紧，越小越"慢慢缩小"（指数平滑，帧率无关）
+    [SerializeField] float hpShrinkSmooth = 4f;
     [SerializeField] bool waitForFirstInput = true; // true=开局蛇静止，等玩家按第一个键才启动，避免开局自动撞墙
 
     [Header("输入缓冲 Input Buffering")]
@@ -213,8 +243,20 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float terrainStunDuration = 0.2f;
     // —— 撞敌人：活物接触给更重的惩罚，逼玩家绕路或用炮塔清场（同样要加上 moveInterval 的等待）。
     [SerializeField] float enemyStunDuration = 0.6f;
-    // 眩晕期间蛇头的颜色（淡红）：最直观的“为什么这一拍按方向键不动”反馈
+    // 眩晕期间蛇头的颜色（淡红）：最直观的"为什么这一拍按方向键不动"反馈
     [SerializeField] Color stunColor = new Color(1f, 0.45f, 0.45f);
+
+    [Header("碰撞后退 + 摆头（防卡死）")]
+    // 【为什么要后退】蛇是自动前进的，撞到实体后如果只是"停住"，
+    //   蛇头会一直贴着敌人/墙；玩家按 A/D 转向时下一帧又撞上 → 永久卡死 ✗
+    //   撞到后沿"前进方向的反方向"弹回一段距离，腾出空间，玩家才有机会转出去 ✓
+    [SerializeField] float knockbackDistance = 1.5f;
+    // 后退动画时长（秒）：不是瞬移，而是短时间内平滑后移，配合摆头像"被撞了一下"
+    [SerializeField] float knockbackDuration = 0.25f;
+    // 摆头幅度（度）：眩晕期间蛇头左右晃，模拟被撞得发懵
+    [SerializeField] float stunHeadWobbleDeg = 18f;
+    // 摆头频率（每秒来回几次）
+    [SerializeField] float stunHeadWobbleFreq = 6f;
 
     [Header("出生位置")]
     // 蛇头出生格。(-1,-1) = 自动：核心正下方 spawnGap 格，身体继续向下排开（保持“头朝上、面向核心”）。
@@ -255,6 +297,13 @@ public class SnakeController : MonoBehaviour
     // 而视觉滑行必须始终走完一整拍，否则按住 Shift 时方块会停在半格上。
     float viewTimer;
     float stunTimer;                     // 碰撞眩晕剩余时间：>0 = 正在眩晕，此时逻辑节拍完全不推进（撞地形或撞敌人都可能触发）
+    // ===== 碰撞后退 / 摆头状态 =====
+    // knockbackRemaining：本次后退还剩多少距离没走完（>0 表示正在后退）
+    // knockbackDir：后退方向（撞上那一瞬的 -moveDirSmooth）
+    // stunElapsed：本次眩晕已经过了多久，用来驱动摆头正弦波
+    float knockbackRemaining;
+    Vector3 knockbackDir;
+    float stunElapsed;
     int growthPending;                   // 待增长的节数：点按 Space 扣费成功后 +1（DEV-001），之后移动时真正长出
     bool gameStarted;                    // 玩家是否已经按过第一个键（配合 waitForFirstInput）
     bool blockHandled;                   // 当前这次“前方被挡”是否已处理过，避免每帧重复触发
@@ -271,8 +320,11 @@ public class SnakeController : MonoBehaviour
 
     // ===== 自由移动的运行时状态 =====
     Vector3 headWorld;                  // 蛇头当前世界位置（y = 离地高度）
-    Vector2 moveInput;                  // 平滑后的移动输入（-1..1 的二维向量，八方向）
-    Vector3 moveDirSmooth;              // 平滑后的朝向单位向量（世界 XZ 平面）
+    // 【坦克式转向】turnInputTarget 是本帧按键意图（-1 左 / 0 直 / +1 右），
+    //   turnInput 是平滑后的值；蛇头每帧按 turnInput * headTurnSpeed 旋转当前朝向。
+    float turnInputTarget;
+    float turnInput;
+    Vector3 moveDirSmooth;              // 当前朝向单位向量（世界 XZ 平面）
     // 蛇头轨迹（索引 0 = 最新）。存的是"头走过的点"，身体各节按弧长在这条线上采样。
     // 【为什么用轨迹而不是"每节跟着前一节"】跟着前一节会累积误差、转弯半径不一致，越靠后越歪 ✗
     //   轨迹采样是"按固定弧长取点"，所以不管怎么转，每节间距恒定、蛇身长度稳定 ✓
@@ -281,6 +333,10 @@ public class SnakeController : MonoBehaviour
     // 【为什么单独存】关节不再挂在蛇身节点下（避免受父级缩放影响），
     //   所以必须自己记引用，才能在 ApplyNodeTransforms 里逐帧摆放 ✓
     readonly List<GameObject> joints = new List<GameObject>();
+    // 炮台物体列表（索引与 nodes 对应；非炮塔节点为 null）。
+    // 【为什么不挂在 node.view 下】SyncNodeModels 换角色时会 Destroy 旧 view，
+    //   挂在一起会被连带销毁；独立物体 + 自己记引用才稳 ✓
+    readonly List<GameObject> turretViews = new List<GameObject>();
     float trailTotalLength;             // trail 相邻点累计的总弧长（用于判断要不要裁剪）
     bool freeMoveInitialized;           // 首次进入自由移动时，用当前格心初始化头位置/朝向
 
@@ -515,6 +571,46 @@ public class SnakeController : MonoBehaviour
 
         // 角色都没变的节点也要补关节（上面 continue 跳过了它们的 CreateView）
         EnsureJoints();
+        // 节点数量可能变化（生长/断裂），同步炮台列表
+        SyncTurretViews();
+    }
+
+    /// <summary>
+    /// 保证炮台列表与节点列表一一对应：
+    ///   · 是炮塔节点但还没炮台 → Instantiate 一个
+    ///   · 不是炮塔节点却有炮台（被咬断/降级）→ 销毁
+    ///   · 列表长度跟随 nodes.Count
+    /// 【调用时机】节点集合变化的 SyncNodeModels，以及每帧 ApplyNodeTransforms 里摆放。
+    /// </summary>
+    void SyncTurretViews()
+    {
+        if (turretPrefab == null) return;
+
+        while (turretViews.Count < nodes.Count) turretViews.Add(null);
+        while (turretViews.Count > nodes.Count)
+        {
+            int last = turretViews.Count - 1;
+            if (turretViews[last] != null) Destroy(turretViews[last]);
+            turretViews.RemoveAt(last);
+        }
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            bool isTurret = nodes[i].type == SnakeNodeType.Tower;
+
+            if (isTurret && turretViews[i] == null)
+            {
+                GameObject go = Instantiate(turretPrefab, bodyRoot);
+                go.name = "Turret";
+                go.transform.localScale = Vector3.one * turretScale;
+                turretViews[i] = go;
+            }
+            else if (!isTurret && turretViews[i] != null)
+            {
+                Destroy(turretViews[i]);
+                turretViews[i] = null;
+            }
+        }
     }
 
     /// <summary>销毁所有关节物体并清空列表。</summary>
@@ -583,9 +679,15 @@ public class SnakeController : MonoBehaviour
         if (stunTimer > 0f)
         {
             stunTimer -= Time.deltaTime;
+            stunElapsed += Time.deltaTime;
             if (stunTimer <= 0f)
             {
                 stunTimer = 0f;
+                // 【修死锁】眩晕结束就把阻挡标记清掉。
+                //   旧逻辑只在"成功移动"时重置 blockHandled，但眩晕期间根本不移动 →
+                //   永远成功不了 → blockHandled 永远 true → 下次再撞直接被 return，
+                //   于是蛇顶着敌人永久静止 ✗
+                blockHandled = false;
                 RefreshAppearance();   // 眩晕结束：蛇头颜色恢复正常
                 Debug.Log("眩晕结束，蛇恢复行动");
             }
@@ -680,43 +782,51 @@ public class SnakeController : MonoBehaviour
             RefreshAppearance();
         }
 
-        // ---- ① 蛇头转向：慢速角速度插值 ----
+        // ---- ① 蛇头转向：坦克式角速度旋转 ----
         //
-        // 【为什么不能瞬间对齐方向】（上一版踩的坑）
-        //   瞬间对齐 = 蛇头方向在 1 帧内跳 90°，而身体各节是按"弧长采样"排在轨迹上的。
-        //   轨迹上相邻采样点的切向差会瞬间拉大 → 每节模型的旋转角差 30°+ →
-        //   视觉上就是"模型被拆开"✗（玩家截图里那种散架）
+        // 【为什么改回"慢慢转头"】
+        //   蛇自动前进、不能后退，所以只需要"往左/往右转"。
+        //   按住 A/D 时蛇头以 headTurnSpeed（度/秒）持续旋转当前朝向，
+        //   松手就保持方向直行 —— 这比"给一个目标方向再追过去"更像操控一条蛇 ✓
         //
-        // 【正确做法：蛇头慢慢转，身体瞬时跟随】
-        //   ① 蛇头：用**角速度**（度/秒）缓慢转向目标方向，转得慢 → 轨迹曲率小 → 各节切向差小 ✓
-        //   ② 身体：完全由轨迹采样决定，**不做任何额外平滑** —— 它自然跟着蛇头走过的路径 ✓
-        //   这样"整体慢"保证不散架，"部位瞬时"保证不滞后 ✓
-        //
-        //   headTurnSpeed 越小，转向越慢、越不容易裂；但要能跟得上玩家操作，不能太小。
-        bool canMove = (gameStarted || !waitForFirstInput) && !stationary && !IsStunned;
+        // 【为什么这样不会裂】
+        //   转得慢 → 轨迹是一条平缓的弧 → 相邻节的切向差本来就小；
+        //   身体由链式跟随瞬时贴住前一节，不做额外时间平滑 → 不滞后 ✓
+        //   平滑只做在"蛇头路径"上（转速），这正是之前调通的那一套。
+        // 【转向与前进解耦】眩晕/后退期间不前进，但**仍然允许转向**，
+        //   这样玩家被撞后能立刻用 A/D 调整方向，等眩晕结束就朝新方向走 ✓
+        //   （旧逻辑把两者绑在 canMove 上，眩晕时按键完全无反应，正是卡死感的一部分）
+        // 【后退优先级更高】knockbackRemaining > 0 时禁止前进，
+        //   否则撞地形时眩晕(0.2s) 比后退(0.25s) 先结束，会出现"同时前进+后退"互相抵消 ✗
+        bool inputActive = (gameStarted || !waitForFirstInput) && !stationary;
+        bool canMove = inputActive && !IsStunned && knockbackRemaining <= 0f;
 
-        if (moveInput.sqrMagnitude > 0.0001f)
-        {
-            Vector3 want = new Vector3(moveInput.x, 0f, moveInput.y).normalized;
-
-            if (moveDirSmooth.sqrMagnitude < 0.0001f)
-            {
-                // 首次有输入：直接对齐（否则会从 0 慢慢转，开局很怪）
-                moveDirSmooth = want;
-            }
-            else
-            {
-                // 【为什么用 RotateTowards 而不是 Lerp】
-                //   Lerp 是按"比例"逼近，180° 掉头时几乎不动、之后突然加速，手感很黏 ✗
-                //   RotateTowards 是**等角速度**：每秒最多转 headTurnSpeed 度，稳定可预期 ✓
-                moveDirSmooth = Vector3.RotateTowards(
-                    moveDirSmooth, want,
-                    headTurnSpeed * Mathf.Deg2Rad * dt,
-                    0f).normalized;
-            }
-        }
-        // 没有输入时保持上一帧方向（继续往前跑）
         if (moveDirSmooth.sqrMagnitude < 0.0001f) moveDirSmooth = Vector3.forward;
+
+        // 输入平滑：键盘只有 -1/0/1 三档，指数平滑让"开始转/停止转"不生硬
+        turnInput = Mathf.Lerp(turnInput, turnInputTarget,
+                               1f - Mathf.Exp(-turnInputSmooth * dt));
+
+        if (inputActive && Mathf.Abs(turnInput) > 0.0001f)
+        {
+            // 绕 Y 轴旋转当前朝向：正角度 = 顺时针（右转），负 = 左转
+            float delta = turnInput * headTurnSpeed * dt;
+            moveDirSmooth = Quaternion.Euler(0f, delta, 0f) * moveDirSmooth;
+            moveDirSmooth.y = 0f;
+            moveDirSmooth.Normalize();
+        }
+
+        // ---- 【碰撞后退】在 knockbackDuration 内平滑后移，不是瞬移 ----
+        //   只改 headWorld，身体由后面的链式跟随自然带上，整套视觉逻辑不用动 ✓
+        if (knockbackRemaining > 0f)
+        {
+            float speed = knockbackDuration > 0.0001f
+                ? knockbackDistance / knockbackDuration
+                : knockbackDistance / 0.016f;
+            float stepBack = Mathf.Min(knockbackRemaining, speed * dt);
+            headWorld += knockbackDir * stepBack;
+            knockbackRemaining -= stepBack;
+        }
 
         if (canMove)
         {
@@ -998,6 +1108,11 @@ public class SnakeController : MonoBehaviour
     {
         float dt = Time.deltaTime;
 
+        // 【先同步炮台列表，再进循环】
+        //   新建炮台那一帧如果放在循环末尾才补，它会在原点停一帧再跳到蛇身上 → 闪一下 ✗
+        //   放在开头，新建的炮台在同一次循环里就会被摆到正确位置 ✓
+        SyncTurretViews();
+
         for (int i = 0; i < nodes.Count; i++)
         {
             SnakeNode node = nodes[i];
@@ -1005,26 +1120,46 @@ public class SnakeController : MonoBehaviour
 
             node.view.transform.position = node.viewWorldPos;
 
-            // ---- 生长动画：把缩放从 startScale 插值回 baseScale ----
-            //   【为什么要放在每帧摆放里】动画是逐帧推进的，而这里对所有节点都跑一次，
-            //     正好顺带处理；不需要额外的 Update 循环 ✓
-            //   【为什么用 growT 而不是直接改 baseScale】baseScale 是目标值，永远不脏；
-            //     动画只在它上面乘一个系数，动画结束自动等于原尺寸 ✓
+            // ---- 统一缩放：生长动画 × 血量健康度 ----
+            //   【为什么合并成一个计算】以前生长动画单独写 localScale；
+            //     现在血量缩小也要写，两个各写各的会互相覆盖 ✗
+            //     统一算出"目标系数"，再平滑靠近，一次写入 ✓
+            //
+            //   目标系数 = 生长系数 × 血量系数
+            //     · 生长系数：新节从 growStartScale 长到 1
+            //     · 血量系数：满血 = 1，血量见底 = minHpScale，中间线性插值
+            //   头 / 身 / 尾 全走这套 → 整条蛇的受损状态一眼可见 ✓
+            float growK = 1f;
             if (node.growT < 1f)
             {
                 node.growT = (growAnimDuration > 0.0001f)
                     ? Mathf.Min(1f, node.growT + dt / growAnimDuration)
                     : 1f;
-
-                // 用 SmoothStep 让"长出来"有加速-减速，比线性更像生物生长
-                float t = Mathf.SmoothStep(0f, 1f, node.growT);
-                float k = Mathf.Lerp(growStartScale, 1f, t);
-
-                Vector3 s = node.baseScale;
-                s.x *= k;                                   // 长轴：主要拉伸方向
-                if (growAnimateThickness) { s.y *= k; s.z *= k; }  // 可选：粗细一起长
-                node.view.transform.localScale = s;
+                // SmoothStep 让"长出来"有加速-减速，比线性更像生物生长
+                growK = Mathf.Lerp(growStartScale, 1f, Mathf.SmoothStep(0f, 1f, node.growT));
             }
+
+            float hpK = 1f;
+            if (useHpShrink && node.maxHp > 0.0001f)
+            {
+                float hpRatio = Mathf.Clamp01(node.hp / node.maxHp);
+                hpK = Mathf.Lerp(minHpScale, 1f, hpRatio);
+            }
+
+            float targetK = growK * hpK;
+
+            // 指数平滑靠近目标：血量掉下去时"慢慢缩小"，而不是瞬间瘪掉 ✓
+            // 但生长动画要跟得紧（否则新节会软趴趴），所以生长过程中直接对齐 growK
+            float blend = 1f - Mathf.Exp(-hpShrinkSmooth * dt);
+            node.displayScale = node.growT < 1f
+                ? targetK
+                : Mathf.Lerp(node.displayScale, targetK, blend);
+
+            Vector3 s = node.baseScale;
+            s.x *= node.displayScale;                         // 长轴：主要变化方向
+            s.y *= node.displayScale;
+            s.z *= node.displayScale;
+            node.view.transform.localScale = s;
 
             // 【朝向：恢复到你调好 yaw=180/180 时用的中心差分算法】
             //   我这几轮把它改成单侧差分后，虽然 yaw 值没动，方向却变了 → 头尾朝向错乱。
@@ -1058,6 +1193,19 @@ public class SnakeController : MonoBehaviour
             // 【立即对齐，不做 Slerp】理由见方法注释：平滑要做在路径上，不是做在每节朝向上
             node.view.transform.rotation = look * Quaternion.Euler(0f, -90f + yaw, 0f);
 
+            // ---- 【被撞摆头】只作用在蛇头模型、只在眩晕期间 ----
+            //   【为什么只改最终 rotation，不改 moveDirSmooth】
+            //     moveDirSmooth 是"真正的前进方向"，摆头纯属视觉表演，
+            //     不能污染它，否则眩晕一结束蛇就朝歪的方向冲出去 ✗
+            //   【为什么用正弦波】左右交替、幅度渐收，像"被撞得晃了一下"；
+            //     用 stunElapsed 计时，眩晕结束自动归零（下一帧不再进入这个分支）。
+            if (i == 0 && IsStunned && stunHeadWobbleDeg > 0f)
+            {
+                float wobble = Mathf.Sin(stunElapsed * stunHeadWobbleFreq * Mathf.PI * 2f)
+                               * stunHeadWobbleDeg;
+                node.view.transform.rotation *= Quaternion.Euler(0f, wobble, 0f);
+            }
+
             // ---- 关节：本节(i) 与 下一节(i+1) 之间 ----
             // 【语义】joints[i] 连接节点 i 和 i+1，所以只有 i < Count-1 才有。
             //   这样 joints[0] 就是"蛇头与第一节"之间的关节 ✓（上一版缺的就是这个）
@@ -1077,6 +1225,62 @@ public class SnakeController : MonoBehaviour
                 {
                     Quaternion jl = Quaternion.LookRotation(jd.normalized, Vector3.up);
                     jointTf.rotation = jl * Quaternion.Euler(0f, jointYawOffset, 0f);
+                }
+            }
+
+            // ---- 炮台：跟着本节位置走 ----
+            // 【为什么在循环里做】炮台列表和 nodes 一一对应，
+            //   位置刚在本帧算好（viewWorldPos），顺手摆最省事且一定是最新值 ✓
+            if (i < turretViews.Count && turretViews[i] != null)
+            {
+                Transform tf = turretViews[i].transform;
+                tf.position = node.viewWorldPos + Vector3.up * turretHeight;
+
+                // 【朝向：优先瞄准敌人，没有目标才跟随蛇身】
+                //   node.aimDir / hasAim 由 TurretSystem 每帧写入（它才知道射程内有没有敌人）。
+                //   这里只负责"落地"—— 避免两个脚本同时改 transform.rotation 互相覆盖 ✗
+                //
+                // 【为什么要平滑】瞬间对准太生硬：敌人一进射程，炮口"啪"地跳过去 ✗
+                //   用 RotateTowards（等角速度）按 turretAimTurnSpeed 转过去，
+                //   稳定可预期，不会出现"追不上/来回抖"的问题 ✓
+                //
+                // 【为什么平滑做在"炮塔自己的旋转"上，而不是"瞄准方向"上】
+                //   平滑瞄准方向会让炮口永远比敌人慢半拍（目标一直动 → 永远追不上）✗
+                //   平滑最终旋转则只是"转得慢一点"，转到位后就完全对准了 ✓
+                Quaternion targetRot;
+
+                if (node.hasAim && node.aimDir.sqrMagnitude > 0.000001f)
+                {
+                    Vector3 a = node.aimDir;
+                    a.y = 0f;
+                    if (a.sqrMagnitude > 0.000001f)
+                    {
+                        // 模型默认朝向沿 +Z，LookRotation 正好让它指向瞄准方向
+                        targetRot = Quaternion.LookRotation(a.normalized, Vector3.up)
+                                    * Quaternion.Euler(0f, turretYawOffset, 0f);
+                    }
+                    else
+                    {
+                        targetRot = tf.rotation;   // 方向退化：保持不动
+                    }
+                }
+                else
+                {
+                    // 没有目标：跟随蛇身朝向（炮口顺身体向前，看起来像"收枪待命"）
+                    targetRot = node.view.transform.rotation
+                                * Quaternion.Euler(0f, turretYawOffset, 0f);
+                }
+
+                if (turretAimTurnSpeed > 0.001f)
+                {
+                    // 等角速度转向：每帧最多转 turretAimTurnSpeed*dt 度
+                    tf.rotation = Quaternion.RotateTowards(
+                        tf.rotation, targetRot, turretAimTurnSpeed * dt);
+                }
+                else
+                {
+                    // 参数配成 0：退回瞬间对准（老行为，方便对比）
+                    tf.rotation = targetRot;
                 }
             }
         }
@@ -1161,31 +1365,23 @@ public class SnakeController : MonoBehaviour
 
     #region 输入与输入缓冲
 
-    /// <summary>读取这一帧的移动输入。</summary>
+    /// <summary>读取这一帧的转向输入。</summary>
     void ReadInput()
     {
-        // ===== 自由移动：WASD 八方向直接控制 =====
-        //   【为什么改成直接控制方向，而不是"左右转"】
-        //     左右转（坦克式）在俯视视角里很别扭：想往左走要先转过去 ✗
-        //     WASD 直接给出"想往哪走"，配合转向速率平滑，手感最接近贪吃蛇类游戏 ✓
-        //
-        //   【为什么用 GetKey 而不是 GetKeyDown】按住要持续移动，不是按一下动一格。
-        //
-        //   【八方向】W/S/A/D 各自给出 ±1，同时按住就合成斜向（W+D = 右上）。
-        //     归一化后斜向速度不会比直线快 ✓
+        // ===== 自由移动：坦克式 A/D 转向 =====
+        // 【为什么只用 A/D】蛇是自动前进、不能后退的，W/S 没有意义 ✗
+        //   A = 持续左转，D = 持续右转，都不按 = 直行。
+        //   蛇头以 headTurnSpeed（度/秒）慢慢转，身体瞬时跟随 → 既跟手又不会把模型扯裂 ✓
+        // 【为什么用 GetKey】按住要持续转，不是按一下转一点。
         if (useFreeMovement)
         {
-            Vector2 input = Vector2.zero;
-            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) input.y += 1f;
-            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) input.y -= 1f;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) input.x -= 1f;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) input.x += 1f;
+            float target = 0f;
+            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) target -= 1f;
+            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) target += 1f;
+            turnInputTarget = target;
 
-            // 归一化：斜向（1,1）长度是 1.414，不归一会让斜着走更快 ✗
-            if (input.sqrMagnitude > 1f) input.Normalize();
-            moveInput = input;
-
-            if (!gameStarted && input.sqrMagnitude > 0.01f) gameStarted = true;
+            // 第一次按方向键：游戏启动（沿用原规则，避免开局蛇自己乱窜）
+            if (!gameStarted && Mathf.Abs(target) > 0.01f) gameStarted = true;
             return;
         }
 
@@ -1405,7 +1601,7 @@ public class SnakeController : MonoBehaviour
 
         // 同一处阻挡只处理一次：玩家按住方向键顶着墙或敌人不放时，
         // 不要每隔一个节拍就重新眩晕 + 刷一条日志（那种“反复被罚”的手感很糟，日志也会刷屏）。
-        // blockHandled 会在“朝别的方向成功移动一步”后于 TryStep 里重置，所以下一次碰撞仍会正常触发。
+        // blockHandled 会在“成功移动”或“眩晕结束”时重置（见下），所以下一次碰撞仍会正常触发。
         if (blockHandled) return;
         blockHandled = true;
 
@@ -1416,9 +1612,26 @@ public class SnakeController : MonoBehaviour
         }
 
         stunTimer = duration;
+        stunElapsed = 0f;
+
+        // ---- 【撞了就后退】这是防卡死的核心 ----
+        //   蛇自动前进，只"停住"会一直贴着障碍；后退一段才腾出转向空间 ✓
+        //   方向取撞击瞬间的反方向，存到 knockbackDir，
+        //   由 UpdateFreeMovement 在 knockbackDuration 内平滑走完（不是瞬移）。
+        //   【只在自由移动模式生效】格子版不消费 knockbackRemaining，
+        //     若不判断，切回自由移动时会残留一段位移突然弹一下 ✗
+        if (useFreeMovement)
+        {
+            knockbackDir = -moveDirSmooth;
+            knockbackDir.y = 0f;
+            if (knockbackDir.sqrMagnitude < 0.0001f) knockbackDir = Vector3.back;
+            knockbackDir.Normalize();
+            knockbackRemaining = Mathf.Max(0f, knockbackDistance);
+        }
+
         RefreshAppearance(); // 立刻换成眩晕色：让玩家明白不是“按键没反应”，而是撞到了东西
         AudioManager.Instance?.PlayStun(); // 撞到东西的闷响：声音比颜色更快让人反应过来
-        Debug.Log($"撞上{reason}：眩晕 {duration:0.0} 秒");
+        Debug.Log($"撞上{reason}：眩晕 {duration:0.0} 秒，后退 {knockbackDistance:0.#} 米");
     }
 
     /// <summary>删除缓冲队列里所有超过 inputLifetime 还没执行的旧指令。</summary>
@@ -1966,6 +2179,24 @@ public class SnakeController : MonoBehaviour
     /// 蛇身结构的修改必须走 DoMove / BreakAt，避免别的系统从外部改坏蛇。
     /// </summary>
     public IReadOnlyList<SnakeNode> Nodes => nodes;
+
+    /// <summary>
+    /// 取第 index 个节点对应炮台模型的**世界位置**（枪口位置）；没有炮台则返回节点自身位置。
+    ///
+    /// 【为什么需要这个接口】炮台是挂在蛇身之上的独立物体（turretViews，含底座抬高），
+    ///   TurretSystem 发子弹时要用它当枪口，否则子弹会从蛇身里钻出来 ✗
+    ///   但 turretViews 是私有的，所以由蛇自己提供一个查询入口。
+    /// </summary>
+    public Vector3 GetTurretMuzzle(int index)
+    {
+        if (index >= 0 && index < turretViews.Count && turretViews[index] != null)
+        {
+            return turretViews[index].transform.position;
+        }
+        // 兜底：没有炮台模型（比如没配 prefab）时用节点位置
+        if (index >= 0 && index < nodes.Count) return nodes[index].viewWorldPos;
+        return transform.position;
+    }
 
     /// <summary>
     /// 蛇头所在格子的世界坐标（逻辑格子 → 世界坐标）。
