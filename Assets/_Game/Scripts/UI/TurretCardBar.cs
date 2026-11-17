@@ -59,11 +59,15 @@ public class TurretCardBar : MonoBehaviour
     };
 
     [Header("布局（PvZ 式一排栏）")]
-    // 卡片做得大一些：PvZ 那种"一格一格的卡槽"感觉，图标才看得清。
-    [SerializeField] float cardWidth = 150f;
-    [SerializeField] float cardHeight = 150f;
-    [SerializeField] float cardSpacing = 10f;
-    [SerializeField] float bottomMargin = 20f;
+    // 卡片尺寸：从 150 缩到 120，底部占屏更少，不挡战斗视野
+    [SerializeField] float cardWidth = 120f;
+    [SerializeField] float cardHeight = 120f;
+    [SerializeField] float cardSpacing = 8f;
+    [SerializeField] float bottomMargin = 16f;
+    // 左对齐（true）还是居中（false）：玩家要求靠左下角，不再居中
+    [SerializeField] bool alignLeft = true;
+    // 左对齐时距屏幕左边缘多少像素
+    [SerializeField] float leftMargin = 16f;
 
     [Header("栏背景")]
     // 整排卡片的底板：给一个深色横条，让卡片"坐在"上面，而不是浮在画面上。
@@ -78,6 +82,10 @@ public class TurretCardBar : MonoBehaviour
     [SerializeField] Color disabledColor = new Color(0.1f, 0.1f, 0.12f, 0.6f);
     [SerializeField] Color textColor = new Color(0.95f, 0.95f, 0.95f);
     [SerializeField] Color disabledTextColor = new Color(0.42f, 0.42f, 0.42f);
+
+    // 顶部强调色条（黄条）：玩家要求去掉，默认关。
+    // 【为什么保留创建代码而不是全删】万一以后想加回装饰，把 showAccentBar 打开即可 ✓
+    [SerializeField] bool showAccentBar = false;
 
     // —— 运行时 ——
     readonly List<Image> cardImages = new List<Image>();   // 卡片根节点（按钮点击区，透明）
@@ -146,7 +154,11 @@ public class TurretCardBar : MonoBehaviour
 
         // ---- 整排的宽度：卡片总宽 + 间距 ----
         float totalWidth = cards.Count * cardWidth + (cards.Count - 1) * cardSpacing;
-        float startX = -totalWidth * 0.5f + cardWidth * 0.5f;
+        // 【左对齐】锚点放左边(0,0)，第一张卡从 leftMargin 开始；
+        //   居中时锚点放中间(0.5,0)，startX 从 -半宽 开始。
+        float anchorX = alignLeft ? 0f : 0.5f;
+        float baseX = alignLeft ? leftMargin + cardWidth * 0.5f : -totalWidth * 0.5f + cardWidth * 0.5f;
+        float startX = baseX;
 
         // ---- 底板：一整条深色横条，让卡片有"卡槽"的感觉 ----
         if (showBarBackground)
@@ -155,10 +167,12 @@ public class TurretCardBar : MonoBehaviour
             barBackground.transform.SetParent(transform, false);
 
             var bgRt = barBackground.GetComponent<RectTransform>();
-            bgRt.anchorMin = new Vector2(0.5f, 0f);
-            bgRt.anchorMax = new Vector2(0.5f, 0f);
+            bgRt.anchorMin = new Vector2(anchorX, 0f);
+            bgRt.anchorMax = new Vector2(anchorX, 0f);
             bgRt.pivot = new Vector2(0.5f, 0f);
-            bgRt.anchoredPosition = new Vector2(0f, bottomMargin - barPadding);
+            bgRt.anchoredPosition = new Vector2(
+                alignLeft ? leftMargin + totalWidth * 0.5f : 0f,
+                bottomMargin - barPadding);
             bgRt.sizeDelta = new Vector2(totalWidth + barPadding * 2f,
                                          cardHeight + barPadding * 2f + barHeightExtra);
 
@@ -179,8 +193,8 @@ public class TurretCardBar : MonoBehaviour
             cardGO.transform.SetParent(transform, false);
 
             var rt = cardGO.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0.5f, 0f);
-            rt.anchorMax = new Vector2(0.5f, 0f);
+            rt.anchorMin = new Vector2(anchorX, 0f);
+            rt.anchorMax = new Vector2(anchorX, 0f);
             rt.pivot = new Vector2(0.5f, 0f);
             rt.anchoredPosition = new Vector2(startX + i * (cardWidth + cardSpacing), bottomMargin);
             rt.sizeDelta = new Vector2(cardWidth, cardHeight);
@@ -189,18 +203,21 @@ public class TurretCardBar : MonoBehaviour
             bg.color = normalColor;
             cardImages.Add(bg);
 
-            // 顶部强调色条
-            var accentGO = new GameObject("Accent", typeof(RectTransform), typeof(Image));
-            accentGO.transform.SetParent(cardGO.transform, false);
-            var accentRt = accentGO.GetComponent<RectTransform>();
-            accentRt.anchorMin = new Vector2(0f, 1f);
-            accentRt.anchorMax = new Vector2(1f, 1f);
-            accentRt.pivot = new Vector2(0.5f, 1f);
-            accentRt.anchoredPosition = Vector2.zero;
-            accentRt.sizeDelta = new Vector2(0f, 6f);
-            var accentImg = accentGO.GetComponent<Image>();
-            accentImg.color = cfg.accent;
-            accentBars.Add(accentImg);
+            // 顶部强调色条（黄条）：默认关，玩家要求去掉；想加回就把 showAccentBar 打开
+            if (showAccentBar)
+            {
+                var accentGO = new GameObject("Accent", typeof(RectTransform), typeof(Image));
+                accentGO.transform.SetParent(cardGO.transform, false);
+                var accentRt = accentGO.GetComponent<RectTransform>();
+                accentRt.anchorMin = new Vector2(0f, 1f);
+                accentRt.anchorMax = new Vector2(1f, 1f);
+                accentRt.pivot = new Vector2(0.5f, 1f);
+                accentRt.anchoredPosition = Vector2.zero;
+                accentRt.sizeDelta = new Vector2(0f, 6f);
+                var accentImg = accentGO.GetComponent<Image>();
+                accentImg.color = cfg.accent;
+                accentBars.Add(accentImg);
+            }
 
             // ---- 边框：一圈细亮线，让卡片从深色底板里"浮"出来 ----
             // 为什么加：纯色块在深色背景上边界模糊，加一圈边框立刻有"卡槽"的实体感。

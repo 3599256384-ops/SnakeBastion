@@ -17,7 +17,7 @@ Shader "Custom/GridGround"
         _GridSize  ("Grid Size", Float) = 1.0
         _GridOffset ("Grid Offset", Float) = 0.5
         _LineWidth ("Line Width", Range(0.001, 0.1)) = 0.012
-        _LineOpacity ("Line Opacity", Range(0, 1)) = 0.4
+        _LineOpacity ("Line Opacity", Range(0, 1)) = 0
         _LineSoftness ("Line Softness", Range(0.0001, 0.05)) = 0.004
 
         [Header(Edge Fade)]

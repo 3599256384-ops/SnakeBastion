@@ -59,11 +59,15 @@ public class TurretSystem : MonoBehaviour
     [SerializeField] GameObject projectilePrefab;
     [SerializeField] float projectileSpeed = 9f;      // 飞行速度（世界单位/秒）；太快就看不清弹道
     [SerializeField] float projectileScale = 0.18f;   // 子弹大小（世界单位）；比蛇身方块 0.9 小得多才像子弹
-    [SerializeField] int prewarmCount = 12;           // 开局预热几颗：避免“第一次开火”那一帧才创建物体
+    // 开局预热几颗：避免"第一次开火"那一帧才创建物体。
+    // 【为什么降到 4】火球模型有 192 个碎片网格，每颗 = 192 个 Renderer；
+    //   预热 12 颗会一次性实例化 2304 个网格，开局明显卡顿 ✗
+    //   4 颗足够覆盖同时在空中的子弹，其余按需创建。
+    [SerializeField] int prewarmCount = 4;
     [SerializeField] Color projectileColor = new Color(1f, 0.85f, 0.2f); // 子弹颜色（金，与炮塔同色）
-    // 【是否给子弹染色】用了带贴图/自发光的美术子弹时关掉 ——
-    //   旧的 TintBullet 会把整个材质盖成纯金色，紫水晶球会变成一颗金球 ✗
-    //   程序化方块子弹仍需染色（它本身没颜色）。
+    // 【是否给子弹染色】用了自带材质/自发光的美术子弹时关掉 ——
+    //   TintBullet 会把整个材质盖成纯金色，火球/水晶球都会被毁掉 ✗
+    //   程序化方块子弹才需要染色（它本身没颜色）。
     [SerializeField] bool tintProjectile = true;
     [SerializeField] float projectileMaxLifetime = 3f; // 存活上限（秒）：目标没了也不会永远飞
 

@@ -24,18 +24,21 @@
 
 | 模型文件 | 所属资源包 | 用于 | 备注 |
 |---|---|---|---|
-| `pipe_straight.glb` | Kenney Space Kit (CC0) | `Snake_Joint.prefab` 蛇身关节 | 缩放 (0.32, 0.32, 0.45) |
+| `pipe_straight.glb` | Kenney Space Kit (CC0) | `Snake_Joint.prefab` 蛇身关节 | 缩放 (0.32, 0.32, 1.25)，连成连续蛇骨 |
 | `detail-crystal.glb` | Kenney Tower Defense Kit (CC0) | `EnergyOrb.prefab` 能量球 | 备选：`detail-crystal-large` / `tower-round-crystals` |
 | `weapon-turret.glb` | Kenney Tower Defense Kit (CC0) | `Snake_Turret.prefab` 蛇身炮台 | 候选：`weapon-cannon` / `tower-round-top-a` / `tower-square-top-a` |
 | `weapon-ammo-cannonball.glb` | Kenney Tower Defense Kit (CC0) | 子弹备选（备用） | 暂未接入 |
 | `magic_orb.glb` | 玩家提供（下载自网络，来源/作者待补） | `EnergyOrb.prefab` 能量球 | 21MB，纹理全部内嵌，带骨骼动画；缩放 1.6 |
-| `crystal_orb.glb` | **Crystal Orb by tamminen**（Sketchfab） | `Bullet_Crystal.prefab` 炮塔子弹 | **CC BY（必须署名）**；678KB，纹理内嵌，带 2 个动画；缩放 0.07 |
+| `crystal_orb.glb` | **Crystal Orb by tamminen**（Sketchfab） | ~~`Bullet_Crystal.prefab`~~（已弃用） | **CC BY（必须署名）**；转换产物丢失紫色材质，改用 fireball |
+| `fireball.glb` | 玩家提供（来源/作者/许可待补） | ~~`Bullet_Fireball.prefab`~~（已弃用） | 192 碎片 + 376 通道动画，光影渲染不佳、开销大 |
+| `fireball_vfx.glb` | 玩家提供（来源/作者/许可待补） | `Bullet_Fireball.prefab` 炮塔子弹 | **最终版**；2 mesh / 2 材质 / 无动画，红橙自发光写死在材质里；缩放 0.13 |
 | `tower-base.glb` | Kenney Tower Defense Kit (CC0) | `Snake_Turret.prefab` 炮塔底座 | 缩放 0.6，填掉炮台悬空 |
 
 > ### ⚠ 署名要求（答辩必查）
 > - **`Crystal Orb` by `tamminen`（Sketchfab，CC BY）**：**必须署名作者**，商业使用允许。
->   建议在游戏"关于/资源来源"和报告里写：`Crystal Orb by tamminen, licensed under CC BY (via Sketchfab)`。
-> - **`magic_orb.glb`**：来源/作者/许可**仍待补**，请确认后补上。
+>   虽然最终改用 fireball_vfx，但若仓库里仍保留该文件/材质，署名仍需保留。
+>   建议写：`Crystal Orb by tamminen, licensed under CC BY (via Sketchfab)`。
+> - **`magic_orb.glb` / `fireball.glb` / `fireball_vfx.glb`**：来源/作者/许可**仍待补**，请确认后补上。
 
 ## 许可说明
 - **CC0 1.0**：公共领域贡献，可商用、可修改、无需署名（仍建议署名）。

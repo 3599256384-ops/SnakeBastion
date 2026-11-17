@@ -6,37 +6,43 @@ using UnityEngine;
  * ---------------------------------------------------------------------
  * 【解决的问题】
  *   地图 29×29，而跟随相机只能看到其中一块。敌人从地图边缘走过来时，玩家在画面里
- *   根本看不到它们 —— 可是“敌人从哪边来、离核心还有几格”恰恰是塔防里最关键的决策信息
+ *   根本看不到它们 —— 可是"敌人从哪边来、离核心还有多少米"恰恰是塔防里最关键的决策信息
  *   （该往哪边长墙、炮塔该造在哪一侧）。没有它，大地图反而比小地图更难受。
  *
- * 【做法】对每一个“不在屏幕内”的敌人，在屏幕边缘对应方向上画一个箭头：
+ * 【做法】对每一个"不在屏幕内"的敌人，在屏幕边缘对应方向上画一个箭头：
  *   1. 用 Camera.WorldToScreenPoint 把敌人世界坐标换算成屏幕坐标；
  *   2. 在屏幕内 → 不画（已经看得见）；在屏幕外或相机背后 → 从屏幕中心朝它那条方向贴到边缘；
- *   3. 箭头颜色按“离核心还有几格”渐变：越近越红（威胁大），越远越淡；
- *   4. 位置挨得很近的多个敌人合并成一个箭头，并在旁边标数量（一波 8 只从同一侧来时不会糊成一团）。
+ *   3. 箭头颜色按"离核心还有多少米"渐变：越近越红（威胁大），越远越淡；
+ *   4. 位置挨得很近的多个敌人合并成一个箭头，并在旁边标数量 + 到核心的米数。
  *
  * 【为什么用 OnGUI + 程序化三角形贴图】
  *   零资源：不用美术出箭头图片、不用建 Canvas、不用导入 TMP（AGENTS.md 也禁止引入第三方包），
  *   只要把这个组件挂到任意物体上就能用。以后要换成正式 UI，把 OnGUI 换成 Canvas + Image 即可，
- *   下面“选址 + 聚类”的逻辑可以原样保留。
+ *   下面"选址 + 聚类"的逻辑可以原样保留。
  *
- * 【为什么威胁度用“格子距离”而不是世界距离】
- *   与项目“所有玩法判定基于格子”的约定一致（见 SnakeController 头部注释）：
- *   敌人和核心都有逻辑格（EnemyAI.CurrentGrid / CoreManager.CoreGrid），算曼哈顿距离就行，
- *   不需要再做世界坐标换算，结果离散、稳定、可复现。
+ * 【为什么威胁度用"世界距离（米）"而不是格子距离】
+ *   格子逻辑已取消：蛇自由移动、敌人用连续世界坐标、地面格线也关掉了。
+ *   现在直接用 XZ 平面欧氏距离，斜向进攻时比曼哈顿距离更准确 ✓
+ *   1 格 = 1 世界单位，所以既有的 threatDistance 数值可以原样保留。
  * ===================================================================== */
 public class OffscreenEnemyIndicator : MonoBehaviour
 {
     [Header("依赖")]
     [SerializeField] Camera targetCamera;   // 做世界→屏幕换算；留空自动取 Camera.main
-    [SerializeField] CoreManager core;      // 只用于算“离核心还有几格”（威胁度）；留空自动找
+    [SerializeField] CoreManager core;      // 只用于算"离核心还有多少米"；留空自动找
+    [SerializeField] GridManager grid;      // 把核心格转成世界坐标；留空自动找
 
     [Header("显示")]
     [SerializeField] float edgeMargin = 48f;    // 指示器离屏幕边缘留多少像素（防止箭头被切掉一半）
     [SerializeField] float arrowSize = 34f;     // 箭头边长（像素，正方形，三角形在内部）
     [SerializeField] float mergeDistance = 46f; // 两个指示器距离小于这个像素值就合并成一个并标数量
-    [SerializeField] float threatDistance = 18f;// 威胁度渐变的基准距离（格）：≥ 这个值显示为“最不紧张”
-    [SerializeField] bool showDistanceToCore = false; // 是否在箭头旁标出“到核心还有几格”（默认关：颜色已经表达了远近，再写数字就冗余了）
+    // 威胁度渐变的基准距离（**世界单位/米**）：≥ 这个值显示为"最不紧张"。
+    // 【为什么从"格"改成"米"】格子逻辑已取消，蛇/敌人都用连续世界坐标；
+    //   1 格 = 1 世界单位，所以数值 18 不用变，只是语义变了 ✓
+    [SerializeField] float threatDistance = 18f;
+    // 是否在箭头旁标出"到核心还有多少米"。
+    // 默认开：格子数取消后，玩家需要一个新的量化威胁指标 ✓
+    [SerializeField] bool showDistanceToCore = true;
 
     [Header("颜色")]
     [SerializeField] Color farColor = new Color(1f, 0.9f, 0.45f, 0.6f);   // 远处：淡黄、偏透明
@@ -48,7 +54,9 @@ public class OffscreenEnemyIndicator : MonoBehaviour
         public Vector2 screenPos;  // 贴边后的 GUI 空间位置（像素，原点左上）
         public Vector2 dir;        // 从屏幕中心指向敌人的单位方向（GUI 空间，y 向下；用于朝向与文字偏移）
         public float threat;       // 威胁度 0~1：0 = 离核心最远，1 = 已经贴脸
-        public int distanceToCore; // 到核心的格子曼哈顿距离（合并时取最小的 = 最紧急的那个；-1 = 未知）
+        // 到核心的**世界距离（米，XZ 平面欧氏距离）**；合并时取最小的 = 最紧急的那个。
+        // < 0 表示未知（没接核心）。
+        public float distanceToCore;
         public int count;          // 这个指示器合并了几个敌人
     }
 
@@ -72,6 +80,7 @@ public class OffscreenEnemyIndicator : MonoBehaviour
 
         // 依赖兜底：本组件是后加到场景的，新序列化字段在场景 YAML 里不存在，载入时是 null
         if (core == null) core = FindObjectOfType<CoreManager>();
+        if (grid == null) grid = FindObjectOfType<GridManager>();
     }
 
     void OnDestroy()
@@ -157,27 +166,35 @@ public class OffscreenEnemyIndicator : MonoBehaviour
     }
 
     /// <summary>
-    /// 敌人到核心的格子曼哈顿距离（格）。没接核心时返回 -1（表示未知）。
-    /// 抽成单独方法的原因：颜色分级（ThreatOf）和箭头旁的数字标注都要用它，
-    /// 写两遍迟早会出现两处算得不一样的情况。
+    /// 敌人到核心的**世界距离（米）**，XZ 平面欧氏距离；没接核心时返回 -1。
+    ///
+    /// 【为什么从"格子曼哈顿距离"改成"世界欧氏距离"】
+    ///   格子逻辑已取消，蛇和敌人都用连续世界坐标，玩家也不再需要"几格"这种离散概念。
+    ///   直接用两点真实距离，斜向进攻时也更准确（曼哈顿会把斜线算远）✓
+    ///   1 格 = 1 世界单位，所以 threatDistance 的数值不用改。
+    ///
+    /// 【为什么忽略 Y】地面是平的，敌人/核心都贴地；带 Y 会引入固定偏差。
     /// </summary>
-    int DistanceToCore(EnemyAI enemy)
+    float DistanceToCore(EnemyAI enemy)
     {
-        if (core == null) return -1;
+        if (core == null || grid == null) return -1f;
 
-        Vector2Int a = enemy.CurrentGrid;
-        Vector2Int b = core.CoreGrid;
-        return Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
+        Vector3 coreWorld = grid.GridToWorld(core.ResolveCoreGrid());
+        Vector3 enemyWorld = enemy.transform.position;
+
+        float dx = enemyWorld.x - coreWorld.x;
+        float dz = enemyWorld.z - coreWorld.z;
+        return Mathf.Sqrt(dx * dx + dz * dz);
     }
 
     /// <summary>
-    /// 威胁度 0~1：离核心的格子距离越近越接近 1（箭头越红）。
+    /// 威胁度 0~1：离核心越近越接近 1（箭头越红）。
     /// 没接核心时返回中间值（指示器照常出现，只是没有颜色分级）。
     /// </summary>
     float ThreatOf(EnemyAI enemy)
     {
-        int dist = DistanceToCore(enemy);
-        if (dist < 0) return 0.5f;
+        float dist = DistanceToCore(enemy);
+        if (dist < 0f) return 0.5f;
 
         return 1f - Mathf.Clamp01(dist / Mathf.Max(1f, threatDistance));
     }
@@ -196,9 +213,9 @@ public class OffscreenEnemyIndicator : MonoBehaviour
             exist.count++;
             exist.threat = Mathf.Max(exist.threat, ind.threat); // 保留更紧张的那个颜色
 
-            // 距离也取“最紧急”的那个（最小）；-1 表示未知（没接核心），不能参与比较
-            if (exist.distanceToCore < 0) exist.distanceToCore = ind.distanceToCore;
-            else if (ind.distanceToCore >= 0) exist.distanceToCore = Mathf.Min(exist.distanceToCore, ind.distanceToCore);
+            // 距离也取"最紧急"的那个（最小，单位米）；< 0 表示未知（没接核心），不能参与比较
+            if (exist.distanceToCore < 0f) exist.distanceToCore = ind.distanceToCore;
+            else if (ind.distanceToCore >= 0f) exist.distanceToCore = Mathf.Min(exist.distanceToCore, ind.distanceToCore);
 
             indicators[i] = exist;
             return;
@@ -237,15 +254,19 @@ public class OffscreenEnemyIndicator : MonoBehaviour
     }
 
     /// <summary>
-    /// 在箭头内侧（朝屏幕中心那一侧）标注信息：合并数量（若 &gt; 1）和“到核心还有几格”。
+    /// 在箭头内侧（朝屏幕中心那一侧）标注信息：合并数量（若 &gt; 1）和"到核心还有多少米"。
     /// 放内侧而不是外侧：外侧就是屏幕边缘，文字会被切掉。
     /// 为什么画两遍：IMGUI 的 Label 没有描边/阴影，在花哨的游戏画面上会看不清；
     /// 先用深色偏移 (1,1) 画一遍当阴影，再用白色画一遍，就得到清晰的描边效果（零资源的老办法）。
     /// </summary>
     void DrawLabel(Indicator ind)
     {
+        // 【米数取整】世界单位就是"米"（1 格 = 1 单位），显示整数更清爽；
+        //   用 CeilToInt 让"还有 0.3 米"显示成 1m，比 0m 更符合"快到了"的直觉。
         string text = (ind.count > 1 ? $"×{ind.count}  " : string.Empty)
-                    + (showDistanceToCore && ind.distanceToCore >= 0 ? $"{ind.distanceToCore} 格" : string.Empty);
+                    + (showDistanceToCore && ind.distanceToCore >= 0f
+                        ? $"{Mathf.CeilToInt(ind.distanceToCore)}m"
+                        : string.Empty);
 
         if (string.IsNullOrEmpty(text)) return; // 既没数量也没距离（没接核心）就什么都不画
 

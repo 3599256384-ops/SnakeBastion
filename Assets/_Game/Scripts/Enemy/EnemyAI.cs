@@ -91,12 +91,15 @@ public class EnemyAI : MonoBehaviour
     [SerializeField] int maxHp = 8;
 
     [Header("受击反馈")]
-    // 被炮塔打中时整只闪一下的颜色（受击闪白）：让“炮塔确实在造成伤害”在 Game 视图里看得见。
+    // 被炮塔打中时整只闪一下的颜色（受击闪红）：让"炮塔确实在造成伤害"在 Game 视图里看得见。
     // 之前只有一条 Debug.DrawLine 曳光线，那玩意儿只在 Scene 视图里显示，
-    // Game 视图除非打开 Gizmos 否则什么都看不到 —— 给人的错觉就是“炮塔没效果”。
-    [SerializeField] Color hitFlashColor = Color.white;
-    // 闪白持续时长（秒）。炮塔驻守时约 0.5 秒一发，0.1 左右既能看清又不会一直白着
-    [SerializeField] float hitFlashDuration = 0.1f;
+    // Game 视图除非打开 Gizmos 否则什么都看不到 —— 给人的错觉就是"炮塔没效果"。
+    // 【为什么用红色而不是白色】红色是"受伤"的通用语义，且和蛇身闪红同色（1, 0.25, 0.2），
+    //   整局视觉语言统一 ✓
+    [SerializeField] Color hitFlashColor = new Color(1f, 0.25f, 0.2f, 1f);
+    // 受击闪红持续时长（秒）。炮塔驻守时约 0.5 秒一发，
+    //   0.1 秒在 60fps 下只有 6 帧、容易看漏，调到 0.15 更稳。
+    [SerializeField] float hitFlashDuration = 0.15f;
 
     [Header("啃蛇身")]
     [SerializeField] float biteDamage = 0.5f;      // 每口伤害
@@ -180,9 +183,40 @@ public class EnemyAI : MonoBehaviour
     // —— 受击反馈与外观（纯表现）——
     // 用 MaterialPropertyBlock 改色而不是 renderer.material：后者会复制一份材质实例、破坏合批（同 SnakeController）。
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+
+    // 【为什么需要三个属性名】（和 SnakeController 踩过的同一个坑）
+    //   敌人模型来自不同来源，材质 shader 不同、颜色属性名也不同：
+    //     · URP Lit（fbx 导入）        → _BaseColor
+    //     · glTF/PbrMetallicRoughness  → baseColorFactor
+    //     · Built-in Standard          → _Color
+    //   只设 _BaseColor 的话，glb 敌人（UFO/蜘蛛/雪怪）**完全不会闪红** ✗
+    //   不相干的 shader 会忽略不认识的属性，所以全设一遍没有副作用 ✓
+    static readonly int[] ColorPropertyIds =
+    {
+        Shader.PropertyToID("_BaseColor"),
+        Shader.PropertyToID("baseColorFactor"),
+        Shader.PropertyToID("_Color"),
+    };
+
     MaterialPropertyBlock mpb;
     Renderer bodyRenderer;
     float hitFlashTimer;
+
+    // ===== 闪红材质替换（本次修复"敌人不闪红"）=====
+    // 【为什么 MPB 覆盖不了颜色】
+    //   敌人模型全部来自 glb（glTFast 导入），它的 shader 用
+    //   CBUFFER_START(UnityPerMaterial) 声明颜色，属于 SRP Batcher 常量缓冲区 ——
+    //   这种写法下 MaterialPropertyBlock **不生效** ✗
+    //   所以只设 MPB 的话，挨打时画面什么都不变（之前就是这个现象）。
+    //
+    // 【修法】闪红期间临时把 sharedMaterial 换成一个共享的纯色 Unlit 材质，
+    //   闪完换回原材质。纯色不吃贴图，100% 可见 ✓
+    //   代价是那 0.1 秒看不出模型细节——但"闪红"本来就是警示提示，可接受。
+    Renderer[] flashRenderers;          // 所有渲染器（蜘蛛等有多个子网格）
+    Material[][] flashOriginalMats;     // 每个渲染器的原材质（含多槽），闪完要还原
+
+    // 共享的闪红材质（所有敌人共用一份，避免每只都 new）
+    static Material flashMaterial;
 
     // —— 兵种档案（EnemyArchetype）相关 ——
     // 记下预制体原本的体型与视觉高度：档案里的 scale 是“倍数”而不是绝对值，
@@ -288,6 +322,7 @@ public class EnemyAI : MonoBehaviour
     void Awake()
     {
         bodyRenderer = GetComponentInChildren<Renderer>();
+        CacheFlashRenderers();
         mpb = new MaterialPropertyBlock();
 
         CacheBaseMeasurements();
@@ -1303,18 +1338,102 @@ public class EnemyAI : MonoBehaviour
     }
 
     /// <summary>
-    /// 被击中时闪一下（纯表现）：给渲染器套一个“白色覆盖”，褪色由 UpdateHitFlash 负责。
-    /// 渲染器在 Awake 里取（GetComponentInChildren 兼容“模型在子物体上”和“就在自己身上”两种结构）。
+    /// 缓存所有渲染器 + 各自的原始材质，供闪红时临时替换 / 闪完还原。
+    ///
+    /// 【为什么在 Awake 缓存】敌人从对象池复用时 Awake 只跑一次，
+    ///   原材质在整个生命周期内不变，缓存一次就够，每帧不用再查 ✗
+    /// 【为什么要数组】蜘蛛等模型有多个子网格（SkinnedMeshRenderer × 2），
+    ///   只换第一个会导致"只有一条腿闪红" ✗
+    /// </summary>
+    void CacheFlashRenderers()
+    {
+        flashRenderers = GetComponentsInChildren<Renderer>(true);
+        flashOriginalMats = new Material[flashRenderers.Length][];
+
+        for (int i = 0; i < flashRenderers.Length; i++)
+        {
+            Renderer r = flashRenderers[i];
+            flashOriginalMats[i] = r != null ? r.sharedMaterials : null;
+        }
+    }
+
+    /// <summary>
+    /// 取（必要时创建）共享的闪红材质：纯色 Unlit，不吃贴图、不依赖 shader 属性名。
+    /// 【为什么用 Unlit】不需要光照就能亮，任何视角下都醒目；而且不会因为场景太暗而看不见。
+    /// 【为什么是 static】一波 8 只敌人同时挨打，各建一份材质纯属浪费；
+    ///   颜色通过 hitFlashColor 在每次闪红时同步（颜色相同，共享没有副作用）。
+    /// </summary>
+    static Material GetFlashMaterial(Color color)
+    {
+        if (flashMaterial == null)
+        {
+            Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
+            if (sh == null) sh = Shader.Find("Unlit/Color");
+            if (sh == null) sh = Shader.Find("Standard");
+
+            flashMaterial = new Material(sh) { name = "EnemyHitFlash" };
+        }
+
+        // 三个常见颜色属性都设一遍，兼容不同 shader
+        flashMaterial.SetColor("_BaseColor", color);
+        flashMaterial.SetColor("_Color", color);
+        flashMaterial.SetColor("baseColorFactor", color);
+
+        return flashMaterial;
+    }
+
+    /// <summary>
+    /// 被击中时闪一下（纯表现）：把所有渲染器的材质临时换成纯色，由 UpdateHitFlash 还原。
+    ///
+    /// 【为什么不再用 MaterialPropertyBlock】见 flashRenderers 字段处的注释 ——
+    ///   glTFast 的 shader 是 SRP Batcher 兼容写法（CBUFFER），MPB 覆盖不了颜色 ✗
     /// </summary>
     void FlashOnHit()
     {
-        if (bodyRenderer == null || mpb == null) return;
+        // 【兜底】Awake 时如果模型还没实例化（理论上不该发生，但对象池/热更可能出岔），
+        //   这里补缓存一次，避免"敌人永远不闪红"这种静默失效 ✗
+        // 【只在从未缓存过时补】如果 flashOriginalMats 已存在，说明缓存有效；
+        //   此时若重跑 CacheFlashRenderers，会把"正在闪的纯色材质"当成原材质存下来
+        //   → 闪完永远回不到贴图（敌人变成一坨红）✗
+        if (flashOriginalMats == null) CacheFlashRenderers();
+        if (flashRenderers == null || flashRenderers.Length == 0) return;
 
         hitFlashTimer = hitFlashDuration;
 
-        mpb.Clear();
-        mpb.SetColor(BaseColorId, hitFlashColor);
-        bodyRenderer.SetPropertyBlock(mpb);
+        Material flash = GetFlashMaterial(hitFlashColor);
+
+        for (int i = 0; i < flashRenderers.Length; i++)
+        {
+            Renderer r = flashRenderers[i];
+            if (r == null) continue;
+
+            // 每个材质槽都换成纯红（多槽模型才会整只都闪）
+            Material[] slots = r.sharedMaterials;
+            if (slots == null || slots.Length == 0) continue;
+
+            for (int k = 0; k < slots.Length; k++) slots[k] = flash;
+            r.sharedMaterials = slots;
+
+            // 属性块也清掉：避免兵种色的 MPB 残留干扰纯色显示
+            r.SetPropertyBlock(null);
+        }
+    }
+
+    /// <summary>还原所有渲染器的原材质（闪红结束时调用）。</summary>
+    void RestoreFlashMaterials()
+    {
+        if (flashRenderers == null) return;
+
+        for (int i = 0; i < flashRenderers.Length; i++)
+        {
+            Renderer r = flashRenderers[i];
+            if (r == null) continue;
+
+            if (flashOriginalMats != null && i < flashOriginalMats.Length && flashOriginalMats[i] != null)
+            {
+                r.sharedMaterials = flashOriginalMats[i];
+            }
+        }
     }
 
     /// <summary>
@@ -1329,7 +1448,8 @@ public class EnemyAI : MonoBehaviour
         if (hitFlashTimer > 0f) return;
 
         hitFlashTimer = 0f;
-        RestoreBaseColor(); // 恢复“底色”（可能是材质原色，也可能是兵种色）
+        RestoreFlashMaterials();   // 先换回原材质（纯色 → 贴图模型）
+        RestoreBaseColor();        // 再恢复"底色"（可能是材质原色，也可能是兵种色）
     }
 
     /// <summary>
@@ -1378,6 +1498,10 @@ public class EnemyAI : MonoBehaviour
     void RestoreBaseColor()
     {
         if (bodyRenderer == null) return;
+
+        // 【先确保材质是原材质】如果闪红还没结束就被 Configure/池化复用调用，
+        //   这里必须先把纯色材质换回去，否则兵种色会写到纯红材质上（永远显示红色）✗
+        RestoreFlashMaterials();
 
         if (!colorOverridden)
         {

@@ -116,7 +116,7 @@ Material:
     - _GridOffset: 0.5
     - _GridSize: 1
     - _LineGlow: 2
-    - _LineOpacity: 0.28
+    - _LineOpacity: 0
     - _LineSoftness: 0.006
     - _LineWidth: 0.02
     - _Metallic: 0

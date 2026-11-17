@@ -2219,8 +2219,8 @@ MonoBehaviour:
   attackingParam: Attacking
   logAnimation: 1
   maxHp: 8
-  hitFlashColor: {r: 1, g: 1, b: 1, a: 1}
-  hitFlashDuration: 0.1
+  hitFlashColor: {r: 1, g: 0.25, b: 0.2, a: 1}
+  hitFlashDuration: 0.15
   biteDamage: 0.5
   biteInterval: 1.5
   biteReach: 1.55
