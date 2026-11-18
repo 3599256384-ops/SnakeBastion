@@ -34,22 +34,18 @@ using UnityEngine.SceneManagement; // 重开用：LoadScene 重载当前场景
 public class HUDManager : MonoBehaviour
 {
     [Header("依赖")]
-    [SerializeField] EnergyManager energy;    // 提供能量值（订阅事件）
     [SerializeField] CoreManager core;        // 提供核心血量与失败判定
-    [SerializeField] SnakeController snake;   // 提供蛇长 / 驻守 / 炮塔模式（开发期信息）
     [SerializeField] WaveManager waveManager; // 提供波次进度与胜利判定（留空自动找）
 
     [Header("显示")]
-    [SerializeField] bool showDebugInfo = true;  // 是否显示蛇长、驻守状态、炮塔编辑模式等开发期信息
     [SerializeField] int fontSize = 18;          // 基准字号（在 referenceHeight 这个高度下的字号）
-    [SerializeField] Vector2 margin = new Vector2(12f, 12f); // 基准边距（距屏幕左上角）
 
     [Header("分辨率自适应")]
     [SerializeField] float referenceHeight = 1080f; // 基准视图高度：1080 = 1080p，最常见
     [SerializeField] float minScale = 0.6f;         // 缩放下限：窗口拖得很小时别让字小到看不清
     [SerializeField] float maxScale = 2.5f;         // 缩放上限：窗口很大时别让面板撑满整屏
 
-    [Header("结算（A1：胜负 + 重开）")]
+    [Header("结算（胜负 + 重开）")]
     // 结算时盖在整屏上的黑色遮罩透明度（0 = 不遮、1 = 全黑）。
     // 0.72 左右：场景和 HUD 还隐约看得见，但注意力会被标题吸住。
     [SerializeField] float endOverlayAlpha = 0.72f;
@@ -58,9 +54,6 @@ public class HUDManager : MonoBehaviour
     [SerializeField] Color victoryColor = new Color(1f, 0.85f, 0.3f); // 胜利：金色
     [SerializeField] Color defeatColor = new Color(1f, 0.34f, 0.3f);  // 失败：红色
 
-    string energyText;        // 能量文本缓存：由事件刷新，OnGUI 每帧直接画，不做字符串拼接
-    GUIStyle labelStyle;      // 懒加载：GUIStyle 要用到 GUI.skin，只能在 OnGUI 里首次创建
-    float labelStyleScale = -1f; // labelStyle 是按哪个缩放系数建的；分辨率变了要重建，否则字号不跟着变
     Font cjkFont;             // 动态创建的中文字体（见 EnsureFont）
 
     // —— 结算状态 ——
@@ -68,10 +61,6 @@ public class HUDManager : MonoBehaviour
     GUIStyle endTitleStyle;   // 结算大标题样式（懒加载，随分辨率重建）
     GUIStyle endSubStyle;     // 结算副标题样式
     float endStyleScale = -1f;// 上面两个样式是按哪个缩放系数建的
-
-    // 复用的“待显示文本行”列表。每帧 Clear 再填，而不是每帧 new List：
-    // 这是项目中反复强调的热路径 GC 习惯（每帧分配会持续制造垃圾，让 GC 频繁触发掉帧）。
-    readonly List<string> lines = new List<string>();
 
     void Start()
     {
@@ -82,38 +71,14 @@ public class HUDManager : MonoBehaviour
 
         // 依赖没接线时各自自动找一次：本脚本是后加到场景的，
         // 新序列化字段在场景 YAML 里不存在，载入时是 null，必须兜底
-        if (energy == null) energy = FindObjectOfType<EnergyManager>();
         if (core == null) core = FindObjectOfType<CoreManager>();
-        if (snake == null) snake = FindObjectOfType<SnakeController>();
         if (waveManager == null) waveManager = FindObjectOfType<WaveManager>();
-
-        if (energy != null)
-        {
-            // 订阅“能量变化”：这正是 EnergyManager 设计该事件的用途，UI 不需要每帧轮询
-            energy.OnEnergyChanged += HandleEnergyChanged;
-            HandleEnergyChanged(energy.DefenseEnergy); // 先取一次现值，避免开局那一帧显示空
-        }
-        else
-        {
-            Debug.LogWarning("HUDManager：场景里没找到 EnergyManager，能量数值无法显示（请给 energy 字段接线）。");
-        }
-
-        if (core == null) Debug.LogWarning("HUDManager：场景里没找到 CoreManager，核心血量无法显示。");
     }
 
     void OnDestroy()
     {
-        // 必须退订：事件持有本对象的委托引用，不退订会在本对象销毁后仍然被回调（报 MissingReference）
-        if (energy != null) energy.OnEnergyChanged -= HandleEnergyChanged;
-
         // 运行时动态创建的字体不再使用时手动释放，避免反复进出 Play 模式堆积资源
         if (cjkFont != null) Destroy(cjkFont);
-    }
-
-    /// <summary>能量变化回调（由 EnergyManager 的事件触发）：只更新文本缓存。</summary>
-    void HandleEnergyChanged(int value)
-    {
-        energyText = $"防御能量：{value}";
     }
 
     /// <summary>
@@ -131,112 +96,16 @@ public class HUDManager : MonoBehaviour
 
     void OnGUI()
     {
-        // —— 第 1 步：算分辨率缩放系数（见类头注释“分辨率自适应”）——
-        // 用 Screen.height（Game 视图当前像素高度）除以基准高度。
-        // Clamp 是为了两头兜底：窗口太小不至于字看不见，窗口太大不至于面板铺满屏幕。
-        float scale = Mathf.Clamp(Screen.height / Mathf.Max(1f, referenceHeight), minScale, maxScale);
-
-        if (labelStyle == null || !Mathf.Approximately(labelStyleScale, scale))
-        {
-            // 复制默认 label 样式再改字号/富文本：直接改 GUI.skin 会影响全局 IMGUI 外观。
-            // 动态字体（EnsureFont 创建的那种）会按 style.fontSize 现取字形，所以字号可以随分辨率变。
-            labelStyle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = Mathf.Max(8, Mathf.RoundToInt(fontSize * scale)),
-                richText = true   // 允许 <color=...> 这类富文本标签
-            };
-            labelStyle.font = EnsureFont();
-            labelStyleScale = scale;
-        }
-
-        // —— 第 2 步：先整理内容，再交给 GUILayout 自己排版 ——
-        // 踩过的坑：上一版是我自己“猜”面板高度（行数 × 字号 × 1.35），猜小了就把最后一行截掉。
-        // 正确做法：BeginArea 只用来划定绘制/裁剪区域，真正的背景面板是里面的
-        // GUILayout.BeginVertical(GUI.skin.box) —— GUILayout 会把组的高度算成“内容真实高度”，
-        // 所以无论几行、无论是否折行，都恰好包住文字，不会截断、也不会留一大块空白。
-        BuildLines();
-
-        // 宽度随分辨率缩放，但永远不超过屏幕宽度（不够宽时文字会自动折行，面板随之变高，仍不会被截）
-        float panelWidth = Mathf.Min(340f * scale, Screen.width - margin.x * scale * 2f - 8f);
-
-        // 区域高度给足（屏幕剩余高度），它只是裁剪范围；可见的框由里面的组决定
-        float areaHeight = Mathf.Max(1f, Screen.height - margin.y * scale * 2f);
-
-        GUILayout.BeginArea(new Rect(margin.x * scale, margin.y * scale, panelWidth, areaHeight));
-
-        GUILayout.BeginVertical(GUI.skin.box); // 背景框：高度自动 = 内容高度
-
-        for (int i = 0; i < lines.Count; i++)
-        {
-            GUILayout.Label(lines[i], labelStyle);
-        }
-
-        // 核心血条画在文字下方：数字告诉"精确值"，血条告诉"还剩多少比例"——两者互补。
-        // 放在面板里（而不是屏幕顶部中间）是为了跟核心信息挨在一起，眼睛不用来回找。
-        DrawCoreBar(scale);
-
-        GUILayout.EndVertical();
-        GUILayout.EndArea();
-
-        // —— 第 3 步：结算界面（如果有）——
-        // 画在最上层：它会盖住上面的调试面板，符合“结算时只看结果”的预期。
-        if (endShown) DrawEndScreen(scale);
+        // 只画结算界面。常驻 HUD（能量/蛇长/状态/核心血条/波次）已迁到 uGUI 独立组件：
+        //   EnergyUI / SnakeInfoUI / CoreHealthBarUI / WaveNoticeUI
+        if (endShown) DrawEndScreen(Scale());
     }
+
+    /// <summary>统一计算分辨率缩放系数（结算界面用）。</summary>
+    float Scale() =>
+        Mathf.Clamp(Screen.height / Mathf.Max(1f, referenceHeight), minScale, maxScale);
 
     #region 核心血条
-
-    /// <summary>
-    /// 用 IMGUI 画一条横向血条（零资源：纯色块拼出来，不需要任何贴图）。
-    /// 结构：底槽（深灰）→ 血量（按比例，颜色随血量变化：绿→橙→红）
-    /// 高 8×scale 像素，太细看不清、太粗显得笨重。
-    /// </summary>
-    void DrawCoreBar(float scale)
-    {
-        if (core == null || core.MaxHp <= 0) return;
-
-        float barHeight = 8f * scale;
-        float barWidth = Mathf.Min(300f * scale, Screen.width - margin.x * scale * 4f);
-        if (barWidth < 40f) return; // 窗口太窄就不画血条（挤成一条线反而更难看）
-
-        // GUILayout 里拿一个横条的空间：GUILayout.Height 让这个 Rect 只占固定高度，
-        // ExpandWidth(true) 让它撑满面板宽度
-        Rect row = GUILayoutUtility.GetRect(barWidth, barHeight, GUILayout.ExpandWidth(true));
-        row.height = barHeight; // 保险：某些 GUISkin 下 GetRect 返回的高度可能被撑大
-
-        // ① 底槽：用内置的 whiteTexture 着色，不需要美术资源
-        //    注意 OnGUI 的坐标原点在左上角、y 向下，所以"往下画" = y 增大
-        Color prev = GUI.color;
-        GUI.color = new Color(0f, 0f, 0f, 0.55f);
-        GUI.DrawTexture(row, Texture2D.whiteTexture);
-
-        // ② 血量条：宽度 = 比例 × 总宽
-        float ratio = Mathf.Clamp01((float)core.CurrentHp / core.MaxHp);
-        Rect fill = new Rect(row.x, row.y, row.width * ratio, row.height);
-        GUI.color = CoreBarColor(ratio);
-        GUI.DrawTexture(fill, Texture2D.whiteTexture);
-
-        // ③ 边框：四条细线拼一个框（比再画一层贴图省事，也不依赖 Editor skin 的 box）
-        GUI.color = new Color(1f, 1f, 1f, 0.35f);
-        float border = Mathf.Max(1f, scale);
-        GUI.DrawTexture(new Rect(row.x, row.y, row.width, border), Texture2D.whiteTexture);
-        GUI.DrawTexture(new Rect(row.x, row.yMax - border, row.width, border), Texture2D.whiteTexture);
-
-        GUI.color = prev; // 必须还原：GUI.color 是全局状态，不还原会把后面所有 UI 都染色
-    }
-
-    /// <summary>
-    /// 血条颜色：绿（安全）→ 橙（警戒）→ 红（危险）。
-    /// 分段线性插值，比"三档硬切"看着舒服，也让"血量在掉"这件事连续可感。
-    /// </summary>
-    static Color CoreBarColor(float ratio)
-    {
-        Color green = new Color(0.35f, 0.85f, 0.35f);
-        Color orange = new Color(1f, 0.7f, 0.2f);
-        Color red = new Color(1f, 0.25f, 0.2f);
-
-        if (ratio > 0.6f) return Color.Lerp(orange, green, (ratio - 0.6f) / 0.4f); // 60%~100%
-        return Color.Lerp(red, orange, ratio / 0.6f);                              // 0%~60%
-    }
 
     #endregion
 
@@ -368,89 +237,6 @@ public class HUDManager : MonoBehaviour
     }
 
     #endregion
-
-    /// <summary>
-    /// 把这一帧要显示的文本整理成若干行（写进复用的 lines 列表）。
-    /// 与“怎么画”分开写的好处：数据来源与显示条件集中在这里，绘制只是循环画字符串。
-    /// 以后换成 Canvas + Text 时，本方法可以原样保留，只替换 OnGUI。
-    /// </summary>
-    void BuildLines()
-    {
-        lines.Clear();
-
-        lines.Add(string.IsNullOrEmpty(energyText) ? "防御能量：--" : energyText);
-
-        if (core != null)
-        {
-            // 核心血量：正在挨打 → 红字 + 警告；血量低于 1/3 → 橙字提示。
-            // 为什么要这样：玩家的镜头多半在别处忙，必须让“核心危险”在 HUD 上自己喊出来，
-            // 否则等他注意到时，核心往往已经掉了一半血。
-            int hp = core.CurrentHp;
-            bool low = core.MaxHp > 0 && hp * 3 <= core.MaxHp;
-
-            if (core.IsUnderAttack)
-            {
-                lines.Add($"<color=#FF5A5A>核心血量：{hp} / {core.MaxHp}  ⚠ 正在受到攻击</color>");
-            }
-            else if (low)
-            {
-                // 危险优先于“恢复中”显示：血量告急比“正在回血”更重要
-                lines.Add($"<color=#FFB35A>核心血量：{hp} / {core.MaxHp}（危险）</color>");
-            }
-            else if (core.IsRegenerating)
-            {
-                // 给玩家一个正反馈：守住别被啃，核心会自己慢慢回血
-                lines.Add($"<color=#7CFF7C>核心血量：{hp} / {core.MaxHp}（恢复中）</color>");
-            }
-            else
-            {
-                lines.Add($"核心血量：{hp} / {core.MaxHp}");
-            }
-        }
-
-        if (waveManager != null)
-        {
-            lines.Add(BuildWaveText(waveManager.TotalWaves));
-
-            // 备战期（第一波出来之前）额外给一条操作提示：这是玩家唯一的“发育窗口”，
-            // 不提示的话新手很容易站在原地等敌人出现，把这段已经加长的备战期白白浪费掉。
-            if (waveManager.CurrentWave <= 0 && waveManager.PrepTimeRemaining > 0f)
-            {
-                lines.Add("<color=#FFD84D>备战期：先去吃场上的能量球 → 点底部卡片（炮塔 / 长身）</color>");
-            }
-        }
-
-        if (showDebugInfo && snake != null)
-        {
-            lines.Add($"蛇长：{snake.NodeCount} 节");
-            // 眩晕优先显示：它才是玩家此刻最关心的“为什么按方向键不动”。
-            // 原因由 SnakeController.LastBlockReason 给出（地图边界/核心/自己的身体/敌人），
-            // 这样撞墙和撞敌人不会都只显示一句含糊的“不能移动”。
-            if (snake.IsStunned)
-            {
-                string hit = string.IsNullOrEmpty(snake.LastBlockReason) ? "障碍" : snake.LastBlockReason;
-                lines.Add($"<color=#FF8A8A>状态：眩晕（撞到{hit}）</color>");
-            }
-            else if (snake.IsStationary) lines.Add("状态：驻守（全速开火）");
-            else lines.Add("状态：移动（0.35 倍射速）");
-
-            if (snake.IsTurretEditMode)
-            {
-                lines.Add("<color=#FFD84D>炮塔编辑待命：点击蛇身中段建造（再点一次卡片可取消）</color>");
-            }
-        }
-
-        // 胜负提示：核心血量归零 = 失败；全部波次清空且场上无活敌 = 胜利（MVP 的“基础胜负判定”）。
-        // 完整的结算界面（重开按钮、动画）在后续迭代，这里先满足 DEV-007 的验收要求。
-        if (core != null && core.IsDead)
-        {
-            lines.Add("<color=#FF5A5A><b>核心已被摧毁 —— 游戏失败</b></color>");
-        }
-        else if (waveManager != null && waveManager.IsVictory)
-        {
-            lines.Add("<color=#7CFF7C><b>全部波次已清空 —— 胜利</b></color>");
-        }
-    }
 
     /// <summary>
     /// 拼“波次”那一行文本。备战期显示倒计时——玩家此刻最想知道的是“我还有几秒可以去吃球”，

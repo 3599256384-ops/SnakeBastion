@@ -69,14 +69,6 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float headYawOffset = 180f;
     [SerializeField] float tailYawOffset = 0f;
 
-    // 【已废弃】转向平滑速度。
-    //   原意是用 Slerp 让朝向慢慢转过去求"柔和"，但实测会让蛇身/蛇尾**滞后于蛇头** ✗
-    //   现在改成"位置连续插值 + 中心差分 + 路径圆滑"的即时几何平滑，不再需要时间平滑。
-    //   保留不删：场景里可能存着旧值，删了会变成未知字段，也方便以后对比两种方案。
-#pragma warning disable 414
-    [SerializeField] float modelTurnSpeed = 6f;
-#pragma warning restore 414
-
     // 【路径圆滑度】0~1：把每节位置往"前后两节中点"拉一点，直角折线变圆弧。
     //   0 = 严格按格心（会看到折角）；越大越圆，但太大会让蛇身缩短/挤成一团。
     [Range(0f, 1f)][SerializeField] float modelPathSmooth = 0.45f;
@@ -136,10 +128,36 @@ public class SnakeController : MonoBehaviour
     //   每帧把身体各采样点的世界坐标反推成格子，写回 node.gridPos。
     //   于是 snake.Occupies(cell) / node.gridPos / 敌人 BFS / 炮塔目标 全部照常工作，
     //   只有"蛇怎么动、身体怎么摆"换成了连续模型 ✓
-    [SerializeField] bool useFreeMovement = true;
-
-    // 关掉自由移动时，回退到原来的格子接力（留一条退路，出问题一个开关切回去）
     [SerializeField] float moveSpeed = 1.6f;            // 前进速度（世界单位/秒，1 格 = 1 单位）
+
+    [Header("冲刺（W 键，消耗能量）")]
+    // 【为什么加冲刺】蛇是自动前进的，玩家只能转向。加一个"花能量换速度"的能力，
+    //   让"能量"这个资源多一个消耗出口，也给被围住时留一条生路 ✓
+    //
+    // 【速度为什么改成曲线而不是阶跃】（本次改动核心）
+    //   阶跃 = 按 W 瞬间 ×3.5，0.6 秒后又瞬间掉回 1.0 →
+    //     视觉上像"被弹射出去又急刹"，非常割裂 ✗
+    //   曲线 = 1.0 → 峰值 → 缓慢回落到 1.0，速度连续变化，像真的"冲出去再滑行" ✓
+    //   曲线形状见 DashSpeedMultiplier()：前 dashRiseRatio 时间线性升到峰值，
+    //   之后按缓出曲线降到 1.0（默认前 25% 加速、后 75% 衰减，峰值短暂、尾段绵长）。
+    [SerializeField] float dashSpeedMultiplier = 3.5f;   // 峰值倍速
+    [SerializeField] float dashDuration = 0.6f;          // 一次冲刺总时长
+    [SerializeField] int dashCost = 1;                   // 一次冲刺消耗多少能量
+    // 加速段占总时长的比例：0.25 = 前 25% 冲上峰值，后 75% 滑行衰减。
+    // 越小越"瞬间爆发"、越大越"慢慢提速"。
+    [Range(0.05f, 0.8f)][SerializeField] float dashRiseRatio = 0.25f;
+    // 是否给蛇头自动加"冲刺风效"（拖尾 + 速度粒子）。
+    //   纯视觉、不影响手感；想关掉对比就取消勾选 ✓
+    [SerializeField] bool useDashVFX = true;
+    // 【冲刺风效的全部参数】放在这里而不是 SnakeDashVFX 上，是因为：
+    //   蛇头是运行时 Instantiate 的，风效组件也只能运行时 AddComponent，
+    //   它的 Inspector 在编辑期根本不存在 → 没法预先调参 ✗
+    //   放到 SnakeController（场景对象）上，就能在 Inspector 里持久调，并由代码传入 ✓
+    [Header("冲刺风效（拖尾 + 粒子）")]
+    [SerializeField] SnakeDashVFX.Config dashVFX = SnakeDashVFX.Config.Default;
+
+    float dashTimer;                                     // > 0 表示正在冲刺
+    float dashTotal;                                     // 本次冲刺总时长（算进度用）
 
     // 【蛇头转向速度】（度/秒）—— 坦克式 A/D 转向。
     //   蛇自动前进、不能后退，所以 W/S 没有意义；只保留 A 左转 / D 右转。
@@ -152,13 +170,6 @@ public class SnakeController : MonoBehaviour
     //   让"按下开始转 / 松手停止转"不生硬，接近摇杆的柔和感但不失响应。
     [SerializeField] float turnInputSmooth = 10f;
 
-    // 【已废弃】模型每节的旋转平滑速度。
-    //   给每节加 Slerp 会让蛇头转完身体还在追 → 角度差拉大 → 反而更裂 ✗
-    //   正确做法是"平滑做在路径上（headTurnSpeed 慢转），每节瞬时对齐切线"。
-    //   保留不删：场景里存着旧值，也方便以后对比两种方案。
-#pragma warning disable 414
-    [SerializeField] float turnModelSmooth = 12f;
-#pragma warning restore 414
     [SerializeField] float bodySpacing = 1.0f;         // 身体每节间距（世界单位）：= 1 格
     // 【身体跟随强度】越大贴得越紧。
     //   100 = 几乎零延迟，但蛇短时整条像一根直线（没有弯曲感）✗
@@ -173,12 +184,6 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float growAnimDuration = 0.35f;
     // 起始缩放比例：0 = 完全看不见（推荐），0.3 = 从一个小节开始冒出来
     [Range(0f, 1f)][SerializeField] float growStartScale = 0.05f;
-    // 【已废弃】是否也缩放 Y/Z（粗细）。
-    //   统一缩放计算里三轴一起用同一个系数（血量缩小需要整体变瘦才看得出来），
-    //   这个开关不再单独生效。保留不删：场景里存着旧值。
-#pragma warning disable 414
-    [SerializeField] bool growAnimateThickness = false;
-#pragma warning restore 414
 
     [SerializeField] float trailMemory = 6f;           // 轨迹只保留"够身体用 + 这么多余量"的长度
     // 自碰撞豁免：蛇头身后这么多节不参与自碰撞判定。
@@ -191,15 +196,49 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float headRadius = 0.42f;
     [SerializeField] float enemyRadius = 0.35f;
 
+    // ===== 蛇身 vs 核心：只取消"朝核心"的分量 =====
+    // 【设计思路】身体跟随蛇头时，如果这一帧的位移会让它钻进核心，
+    //   就把位移**分解成两个分量**：
+    //     · 朝核心方向的分量 → 直接丢弃（这一步不往里走）✓
+    //     · 切向 / 其他方向的分量 → 照常生效（身体继续贴着核心侧向滑动）✓
+    //   效果就像"蛇身被核心外墙挡住、顺着墙滑过去" —— 而不是整条蛇停死或变形。
+    //
+    // 【为什么不用前两版的做法】
+    //   ① 强推位置到核心外 → 节间距被外力改掉，整条蛇被拉变形 ✗
+    //   ② 头提前挡住 → 蛇贴着核心时手感像卡死，而且身体照样能挤进去 ✗
+    //   现在只改"这一帧的位移方向"，间距由跟随逻辑自己维持 ✓
+    [SerializeField] bool bodySlideOnCore = true;
+    // 身体的核心附加半径（身段模型长约 0.9，中心离边界 0.35 时基本不露出来）
+    [SerializeField] float bodyCoreRadius = 0.35f;
+
+    // ===== 蛇身被拉开 → 禁止转向（防脱节）=====
+    // 【问题】贴墙转弯时，头在转弯而身体被墙卡住 → 头身距离被越拉越长 → 超过视觉极限就脱节 ✗
+    // 【修法】每帧测量"最大节距"，一旦超过上限就禁止转向，等身体跟上再恢复 ✓
+    //
+    // 【上限是怎么精确算出来的】（几何关系，不是拍脑袋）
+    //   身段实际长度 = 网格 0.4510 × prefab.scale.x 1.8 × bodyLengthScale 1.15 = 0.9335 → 半长 0.4667
+    //   关节实际长度 = Snake_Joint.scale.z 1.25                        → 半长 0.6250
+    //   关节放在两节中点，要盖住"身段端面与关节端面之间"的缝：
+    //     关节跨度 = D/2 ± 0.6250
+    //     身段端面在 0.4667 和 D − 0.4667
+    //   两条件同时满足 → D ≤ 2 × (0.6250 + 0.4667) = 2.1835（零重叠的绝对极限）
+    //   所以"1.82 倍节距"是数学上限，超过必然露缝。
+    //   实际取 **1.5 倍**（D=1.8，关节仍重叠 0.19）留余量，
+    //   因为转弯时关节是直的、身段是斜的，实际覆盖比直线计算要差一些。
+    [SerializeField] bool freezeTurnWhenStretched = true;
+    // 允许的最大节距（世界单位）。
+    // 【默认 1.35】不是拍脑袋：bodySpacing = 1.2，正常跟随下硬约束保证节距精确等于 1.2；
+    //   超过 1.35 说明"头身正在被拉扯"（滑动/转弯导致），此时节距仍在关节覆盖范围内
+    //   （关节半长 0.625 + 身段半长 0.467 = 1.092 是零重叠极限 D/2 ≤ 1.092 → D ≤ 2.18），
+    //   但**已经出现可见拉伸**，所以这个值只是"开始限制转向"的预警线，
+    //   不是"脱节线" —— 真正脱节在 D > 2.18。
+    // 【想更早限制就调小】比如 1.25；想更宽松就调大到 1.6。
+    [SerializeField] float maxBodyStretch = 1.35f;
+    // 恢复转向前要"缓一缓"的时间（秒），避免刚压下去又立刻拉伸导致反复抖动
+    [SerializeField] float stretchRecoverDelay = 0.15f;
+
     [Header("移动参数")]
-    [SerializeField] float moveInterval = 0.5f;     // 逻辑节拍：每隔多少秒走一格（0.5 = 每秒2格）
     [SerializeField] float nodeScale = 0.8f;        // 每个方块的世界尺寸；0.8 < 1，相邻方块间留一点缝，看得清节
-    // 【已停用，但字段保留】原先这是“指数逼近”的跟随速度；表现层改成整拍匀速滑行后（见 UpdateViews），
-    // 它不再参与任何计算。没有直接删掉的原因：这个字段已经序列化进场景文件，删了会让 Inspector 里
-    // 那一项消失、也会丢掉你曾经调过的值。等你确认不需要时，可以把字段连同下面两行 pragma 一起删。
-#pragma warning disable 414   // CS0414（字段赋值但从未读取）：这里是有意保留的，所以显式关掉这条警告
-    [SerializeField] float viewLerpSpeed = 16f;
-#pragma warning restore 414
     [SerializeField] float normalNodeHp = 3f;       // 普通蛇身节点血量；破坏者咬(1/秒)3秒断、普通兵啃(0.5/1.5秒)约9秒
 
     [Header("血量视觉（受伤慢慢缩小）")]
@@ -291,11 +330,6 @@ public class SnakeController : MonoBehaviour
     readonly List<SnakeNode> nodes = new List<SnakeNode>(); // 蛇的逻辑节点列表，索引 0 是蛇头，往后依次是身体
     readonly List<BufferedInput> buffer = new List<BufferedInput>(); // 待执行的转向指令队列（先进先出）
     Vector2Int moveDir = Vector2Int.up;  // 当前“实际”移动方向；注意与缓冲队列里的“意图方向”区分
-    float timer;                         // 节拍累计器：累计经过的时间，达到 moveInterval 就走一格
-    // 表现层插值计时：每次成功移动后归零，最多累计到 moveInterval（见 UpdateViews）。
-    // 为什么要和 timer 分开：逻辑 timer 在“驻守”时会被清零（为了松手后等满一拍），
-    // 而视觉滑行必须始终走完一整拍，否则按住 Shift 时方块会停在半格上。
-    float viewTimer;
     float stunTimer;                     // 碰撞眩晕剩余时间：>0 = 正在眩晕，此时逻辑节拍完全不推进（撞地形或撞敌人都可能触发）
     // ===== 碰撞后退 / 摆头状态 =====
     // knockbackRemaining：本次后退还剩多少距离没走完（>0 表示正在后退）
@@ -304,6 +338,13 @@ public class SnakeController : MonoBehaviour
     float knockbackRemaining;
     Vector3 knockbackDir;
     float stunElapsed;
+    // 【被拉伸状态】当前最大节距是否超限，以及"已恢复"的持续时间
+    //   为什么要计时：刚恢复就允许转向的话，下一帧又会拉超限 →
+    //   转/不转高频切换，手感像抽搐 ✗ 必须稳定一小段时间再放行。
+    bool bodyStretched;
+    float stretchOkTimer;
+    // 配置告警只提示一次
+    bool stretchWarned;
     int growthPending;                   // 待增长的节数：点按 Space 扣费成功后 +1（DEV-001），之后移动时真正长出
     bool gameStarted;                    // 玩家是否已经按过第一个键（配合 waitForFirstInput）
     bool blockHandled;                   // 当前这次“前方被挡”是否已处理过，避免每帧重复触发
@@ -693,36 +734,8 @@ public class SnakeController : MonoBehaviour
             }
         }
 
-        // 2) 移动与表现
-        if (useFreeMovement)
-        {
-            // 【自由移动】每帧连续推进，不再有"节拍"概念
-            UpdateFreeMovement(Time.deltaTime);
-        }
-        else
-        {
-            // ===== 旧：格子接力（保留以便回退）=====
-            if (gameStarted || !waitForFirstInput)
-            {
-                // 驻守（Shift）与眩晕（撞到敌人）都会让这一拍完全不推进
-                if (stationary || IsStunned)
-                {
-                    timer = 0f;
-                }
-                else
-                {
-                    timer += Time.deltaTime;
-                    if (timer >= moveInterval)
-                    {
-                        timer -= moveInterval;
-                        TryStep();
-                    }
-                }
-            }
-
-            if (moveInterval > 0.0001f) viewTimer = Mathf.Min(viewTimer + Time.deltaTime, moveInterval);
-            UpdateViews();
-        }
+        // 2) 移动与表现（自由移动：每帧连续推进，没有"节拍"概念）
+        UpdateFreeMovement(Time.deltaTime);
 
         // 4) 受击反馈：推进“被咬闪白”的计时（没有节点在闪时只做一次判断就返回，不产生额外开销）
         UpdateHitFlashes();
@@ -807,7 +820,17 @@ public class SnakeController : MonoBehaviour
         turnInput = Mathf.Lerp(turnInput, turnInputTarget,
                                1f - Mathf.Exp(-turnInputSmooth * dt));
 
-        if (inputActive && Mathf.Abs(turnInput) > 0.0001f)
+        // 【被拉开 → 转向失效】
+        //   贴墙转弯时头想转、身体被墙卡住 → 头身距离越拉越长 → 超过 maxBodyStretch 就露缝。
+        //   所以：一旦超限就禁止转向，等身体跟上来（带恢复延迟防抖）再放行 ✓
+        //
+        // 【注意时序】bodyStretched 是**上一帧末尾**算出来的（见方法最后的 UpdateBodyStretch）。
+        //   为什么不能在转向之前现算：那时 ChainFollowBodies 还没跑，
+        //   读到的是上一帧的旧位置，等同于"用旧数据做旧决策" —— 而且晚一帧才生效 ✗
+        //   上一帧末尾算好、本帧开头直接用，是唯一正确的时序 ✓
+        bool turnLocked = bodyStretched;
+
+        if (inputActive && !turnLocked && Mathf.Abs(turnInput) > 0.0001f)
         {
             // 绕 Y 轴旋转当前朝向：正角度 = 顺时针（右转），负 = 左转
             float delta = turnInput * headTurnSpeed * dt;
@@ -828,13 +851,21 @@ public class SnakeController : MonoBehaviour
             knockbackRemaining -= stepBack;
         }
 
+        // ---- 【冲刺计时】每帧递减，>0 时前进速度乘倍率 ----
+        if (dashTimer > 0f) dashTimer = Mathf.Max(0f, dashTimer - dt);
+
         if (canMove)
         {
             // ---- ② 前进 + 碰撞检测 ----
             // 【为什么用世界坐标做判定，不查格子】
             //   斜向走时格子判定会在格线附近抖动（这帧算 A 格、下帧算 B 格）✗
             //   圆形/矩形距离检测是连续的，贴边滑行也顺滑 ✓
-            Vector3 step = moveDirSmooth * (moveSpeed * dt);
+            //
+            // 【冲刺】速度按曲线变化（升→峰→滑行），不是阶跃。
+            //   只改"这一帧走多远"，不改 moveSpeed 字段本身 ——
+            //   否则冲刺结束后要记得改回来，漏了就是永久超速 ✗
+            float speedNow = moveSpeed * DashSpeedMultiplier();
+            Vector3 step = moveDirSmooth * (speedNow * dt);
             Vector3 next = headWorld + step;
 
             if (CanMoveToWorld(next, out string reason, out float blockStun))
@@ -855,6 +886,13 @@ public class SnakeController : MonoBehaviour
         // 【链式瞬时跟随】每节严格保持与前一节 bodySpacing 的距离，
         //   前一节一动，本节这一帧立刻被拉到正确位置 —— 没有历史路径的"延迟" ✓
         ChainFollowBodies();
+
+        // ---- ④.5 身体是否被拉超限 ----
+        // 【为什么必须放在这】ChainFollowBodies 已经把所有节摆到本帧的最终位置，
+        //   此刻量出来的节距才是真正会被玩家看到的那个值 ✓
+        //   放在转向之前会读到上一帧的旧位置，等于晚一帧才响应，脱节已经发生了 ✗
+        //   算完的 bodyStretched 会在**下一帧**的转向判断里用上（正确的时序）。
+        UpdateBodyStretch(dt);
 
         // ---- ⑤ 摆放所有模型 ----
         ApplyNodeTransforms();
@@ -974,6 +1012,18 @@ public class SnakeController : MonoBehaviour
         // 头：直接用蛇头世界位置
         PlaceNode(0, headWorld);
 
+        // 【核心滑动参数：循环外算一次】
+        //   core.ResolveCoreGrid() 内部有 FindObjectOfType 兜底，
+        //   放进每节循环里就是每帧几十次无谓查找 ✗
+        Vector3 coreCenter = Vector3.zero;
+        float coreHalf = 0f;
+        bool slideCore = bodySlideOnCore && core != null;
+        if (slideCore)
+        {
+            coreCenter = grid.GridToWorld(core.ResolveCoreGrid());
+            coreHalf = core.BaseSize * grid.CellSize * 0.5f + bodyCoreRadius;
+        }
+
         for (int i = 1; i < nodes.Count; i++)
         {
             Vector3 prev = nodes[i - 1].viewWorldPos;   // 前一节（本帧已摆好）
@@ -1009,61 +1059,160 @@ public class SnakeController : MonoBehaviour
             // 从本节上一帧位置追向目标；sharpness 拉满 ≈ 直接等于目标
             Vector3 self = nodes[i].viewWorldPos;
             Vector3 pos = Vector3.Lerp(self, target, blend);
+
+            // ---- 【核心滑动】只取消"朝核心"的位移分量，切向分量照常生效 ----
+            //   这是本次的核心算法：把"自身 → 目标"这步位移拆成两个分量，
+            //     · 朝核心方向（法向）：会往里钻就拿掉 ✓
+            //     · 垂直于法向（切向）：保留，身体继续沿核心外墙滑动 ✓
+            //   效果像"蛇身被墙挡住、顺着墙滑过去"，而不是停死或变形。
+            if (slideCore && IsInsideCoreBox(pos, coreCenter, coreHalf))
+            {
+                Vector3 move = pos - self;          // 这一帧想走的位移
+                move.y = 0f;
+
+                if (move.sqrMagnitude > 0.0000001f)
+                {
+                    // 【法向 = 矩形最近表面的外法线】
+                    //   为什么不直接用"终点 - 核心中心"：那个方向在核心深处会算歪
+                    //   （比如靠近角上时，它指向角而不是最近的面），
+                    //   推出来的分量会把身体往斜方向拽 ✗
+                    //   用"最近的面"就永远垂直于墙，滑动手感正确 ✓
+                    Vector3 normal = CoreSurfaceNormal(pos, coreCenter, coreHalf);
+
+                    float into = Vector3.Dot(move, normal);
+                    if (into < 0f)
+                    {
+                        // 把"朝里"的那部分减掉，只留切向分量
+                        pos = self + (move - normal * into);
+                    }
+                }
+            }
+
+            // ---- 【硬约束：与前一节的距离必须等于 spacing】----
+            // 【为什么必须加这一步】上一版只靠 Lerp 趋向 target：
+            //   · blend(0.998) 不是 1，本来就留 0.2% 误差；
+            //   · 沿墙滑动会进一步把 pos 挪离 target。
+            //   两个偏差叠在一起，下一帧 self 就是偏的 → 误差逐节累积 →
+            //   节距被撑到 1.5~2.0 倍，关节盖不住 → 就是玩家截图里的严重脱节 ✗
+            //
+            // 【为什么只改长度不改方向】方向由"跟随逻辑 + 滑动"共同决定（那是手感来源），
+            //   只把长度拉回 spacing，节距永远精确、蛇身形状完全保留 ✓
+            Vector3 link = pos - prev;
+            link.y = 0f;
+            float linkLen = link.magnitude;
+
+            // 【阈值不能太小】如果 linkLen 只有 0.01，spacing/linkLen = 120，
+            //   会把这一节弹到 120 倍远 → 节距瞬间爆炸 → 检测超限 → 一开局就冻结转向 ✗
+            //   用 spacing * 0.01（正常值的 1%）当下限：小于它就说明两节几乎重合，
+            //   直接沿 back 方向摆一个正常节距，不做除法缩放。
+            if (linkLen > spacing * 0.01f)
+            {
+                pos = prev + link * (spacing / linkLen);
+            }
+            else
+            {
+                pos = prev + back.normalized * spacing;
+            }
+
             PlaceNode(i, pos);
         }
     }
 
-    /// <summary>
-    /// 沿轨迹按固定弧长取点，得到每一节身体的位置，并写回 node.gridPos。
-    ///
-    /// 【保留但默认不调用】链式跟随（ChainFollowBodies）已成为默认方案。
-    ///   轨迹采样留在这里：万一链式方案在某些极端转角出问题，可以切回来对比。
-    ///
-    /// 【核心思想】身体不是"跟着前一节走"，而是"在头走过的线上，每隔 bodySpacing 取一个点"。
-    ///   好处：转弯时每节自然落在曲线上，间距恒定，蛇身是连续的曲线 ✓
-    ///   跟着前一节做的缺点：误差累积，越靠后越歪、转弯半径不一致 ✗
-    /// </summary>
-    void SampleBodyAlongTrail()
+    /// <summary>点是否落在核心矩形（含 half 外扩）之内。</summary>
+    static bool IsInsideCoreBox(Vector3 pos, Vector3 center, float half)
     {
-        if (trail.Count == 0) return;
+        return Mathf.Abs(pos.x - center.x) < half && Mathf.Abs(pos.z - center.z) < half;
+    }
 
-        // 头 = 轨迹第 0 点
-        Vector3 headPos = trail[0];
+    /// <summary>
+    /// 取核心矩形上"离该点最近的那一面"的外法线（指向矩形外部）。
+    ///
+    /// 【为什么不用"点 − 核心中心"当法向】
+    ///   那个方向在角落附近会指向**角**而不是最近的面，
+    ///   拿它做投影会把身体往斜方向拽，滑动看起来是歪的 ✗
+    ///   用最近面的法线就永远垂直于墙，贴着墙滑的手感正确 ✓
+    ///
+    /// 【怎么选最近面】比较"到左右两面的距离"与"到上下两面的距离"，
+    ///   即比较 |dx| 与 |dz|：|dx| 更大 → 更靠近左右面。
+    /// </summary>
+    static Vector3 CoreSurfaceNormal(Vector3 pos, Vector3 center, float half)
+    {
+        float adx = Mathf.Abs(pos.x - center.x);
+        float adz = Mathf.Abs(pos.z - center.z);
 
-        int targetIdx = 0;          // 正在处理的节点索引
-        float wantDist = bodySpacing;
-        float acc = 0f;             // 已累计弧长
-
-        // 先把头确定下来
-        PlaceNode(targetIdx, headPos);
-        targetIdx++;
-        if (targetIdx >= nodes.Count) return;
-
-        for (int i = 0; i < trail.Count - 1 && targetIdx < nodes.Count; i++)
+        if (adx >= adz)
         {
-            Vector3 a = trail[i];
-            Vector3 b = trail[i + 1];
-            float segLen = Vector3.Distance(a, b);
-            if (segLen <= 0.000001f) continue;
+            float sign = (pos.x - center.x) >= 0f ? 1f : -1f;
+            return new Vector3(sign, 0f, 0f);
+        }
+        else
+        {
+            float sign = (pos.z - center.z) >= 0f ? 1f : -1f;
+            return new Vector3(0f, 0f, sign);
+        }
+    }
 
-            // 这一段里可能落着好几个采样点（如果点很密）
-            while (acc + segLen >= wantDist && targetIdx < nodes.Count)
-            {
-                float t = (wantDist - acc) / segLen;
-                Vector3 p = Vector3.Lerp(a, b, t);
-                PlaceNode(targetIdx, p);
-                targetIdx++;
-                wantDist += bodySpacing;
-            }
-
-            acc += segLen;
+    /// <summary>
+    /// 检测蛇身是否被拉得过开（任意相邻两节的间距超过 maxBodyStretch）。
+    ///
+    /// 【为什么用"最大节距"而不是"总长度"】脱节是**局部**现象：
+    ///   只要有一对相邻节的间距超限，那一处就会露出缝隙。
+    ///   总长度变大但每节间距正常 → 视觉上完全没问题 ✓
+    ///
+    /// 【为什么要带恢复延迟】贴墙转弯时，超限→禁止转向→身体跟上→恢复转向→立刻又超限，
+    ///   会变成高频抖动。这里要求"连续 stretchRecoverDelay 秒都没超限"才真正放行 ✓
+    ///
+    /// 【性能】每帧遍历所有节做一次距离比较。30 节 = 30 次比较，可忽略。
+    /// </summary>
+    void UpdateBodyStretch(float dt)
+    {
+        if (!freezeTurnWhenStretched || nodes.Count < 2)
+        {
+            bodyStretched = false;
+            return;
         }
 
-        // 轨迹不够长（刚开始 / 刚生长）：剩下的节点贴着最后一个轨迹点排
-        if (targetIdx < nodes.Count && trail.Count > 0)
+        // 【上限值必须 > 正常节距，否则会永久冻结转向】
+        //   踩过的坑：maxBodyStretch 被调成 0.8，而 bodySpacing = 1.2，
+        //   硬约束让节距恒为 1.2 > 0.8 → 每帧都判定"超限" → 转向永久失效 ✗
+        //   日志表现为：最大节距 1.200 / 上限 0.800 → bodyStretched=True 一直不动。
+        //
+        //   修法：把上限夹到"至少比正常节距大 5%"。
+        //   为什么要 +5%：如果正好等于 bodySpacing，任何一丁点浮点误差都会判定超限，
+        //   同样是永久冻结 ✗ 留 5% 余量才是安全的。
+        //   【想限制得更紧？】那就调小 bodySpacing（缩短节距），而不是把上限压到节距以下。
+        float minLimit = bodySpacing * 1.05f;
+        float limit = Mathf.Max(minLimit, maxBodyStretch);
+
+        // 如果玩家设的值低于安全下限，提示一次（帮他发现配错了）
+        if (!stretchWarned && maxBodyStretch < minLimit)
         {
-            Vector3 tailEnd = trail[trail.Count - 1];
-            for (int i = targetIdx; i < nodes.Count; i++) PlaceNode(i, tailEnd);
+            stretchWarned = true;
+            Debug.LogWarning($"[蛇身拉伸] maxBodyStretch={maxBodyStretch:F3} 小于安全下限 " +
+                             $"{minLimit:F3}（= bodySpacing {bodySpacing:F3} × 1.05），" +
+                             "已自动抬高，否则转向会永久冻结。建议把它调到 1.3~1.5。");
+        }
+
+        float limitSqr = limit * limit;
+
+        bool over = false;
+        for (int i = 1; i < nodes.Count; i++)
+        {
+            float dx = nodes[i].viewWorldPos.x - nodes[i - 1].viewWorldPos.x;
+            float dz = nodes[i].viewWorldPos.z - nodes[i - 1].viewWorldPos.z;
+            if (dx * dx + dz * dz > limitSqr) { over = true; break; }
+        }
+
+        if (over)
+        {
+            bodyStretched = true;
+            stretchOkTimer = 0f;
+        }
+        else if (bodyStretched)
+        {
+            // 已经不超限了，但要连续稳住一段时间才解除
+            stretchOkTimer += dt;
+            if (stretchOkTimer >= stretchRecoverDelay) bodyStretched = false;
         }
     }
 
@@ -1119,6 +1268,18 @@ public class SnakeController : MonoBehaviour
             if (node.view == null) continue;
 
             node.view.transform.position = node.viewWorldPos;
+
+            // ---- 【冲刺风效：自动挂到蛇头】----
+            //   【为什么在运行时挂而不是编辑器里预先挂】蛇头是 Instantiate 出来的，
+            //     编辑器里没有真实实例可挂 ✗
+            //   【为什么只挂一次】用 GetComponent 判空，已有就跳过；
+            //     每帧判断一次的开销可忽略（只有一个节点走这个分支）✓
+            if (i == 0 && useDashVFX && node.view.GetComponent<SnakeDashVFX>() == null)
+            {
+                var vfx = node.view.AddComponent<SnakeDashVFX>();
+                // 把 Inspector 上配好的参数灌进去（否则用的是组件的硬编码默认值）
+                vfx.ApplyConfig(this, dashVFX);
+            }
 
             // ---- 统一缩放：生长动画 × 血量健康度 ----
             //   【为什么合并成一个计算】以前生长动画单独写 localScale；
@@ -1365,39 +1526,20 @@ public class SnakeController : MonoBehaviour
 
     #region 输入与输入缓冲
 
-    /// <summary>读取这一帧的转向输入。</summary>
+    /// <summary>读取这一帧的转向输入（坦克式 A/D）。</summary>
     void ReadInput()
     {
-        // ===== 自由移动：坦克式 A/D 转向 =====
         // 【为什么只用 A/D】蛇是自动前进、不能后退的，W/S 没有意义 ✗
         //   A = 持续左转，D = 持续右转，都不按 = 直行。
         //   蛇头以 headTurnSpeed（度/秒）慢慢转，身体瞬时跟随 → 既跟手又不会把模型扯裂 ✓
         // 【为什么用 GetKey】按住要持续转，不是按一下转一点。
-        if (useFreeMovement)
-        {
-            float target = 0f;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) target -= 1f;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) target += 1f;
-            turnInputTarget = target;
+        float target = 0f;
+        if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) target -= 1f;
+        if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) target += 1f;
+        turnInputTarget = target;
 
-            // 第一次按方向键：游戏启动（沿用原规则，避免开局蛇自己乱窜）
-            if (!gameStarted && Mathf.Abs(target) > 0.01f) gameStarted = true;
-            return;
-        }
-
-        // ===== 旧的格子版：按下即转向 =====
-        Vector2Int dir;
-        bool pressed = false; // 预留：后续用于"是否本帧发生了有效输入"的分支判断，暂时保留
-
-        // 同时支持 WASD 和方向键；GetKeyDown 表示“按下的那一帧”为 true，不会长按重复触发
-        if (Input.GetKeyDown(KeyCode.W) || Input.GetKeyDown(KeyCode.UpArrow)) { dir = Vector2Int.up; pressed = true; }
-        else if (Input.GetKeyDown(KeyCode.S) || Input.GetKeyDown(KeyCode.DownArrow)) { dir = Vector2Int.down; pressed = true; }
-        else if (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow)) { dir = Vector2Int.left; pressed = true; }
-        else if (Input.GetKeyDown(KeyCode.D) || Input.GetKeyDown(KeyCode.RightArrow)) { dir = Vector2Int.right; pressed = true; }
-        else return; // 这一帧没按方向键：直接返回
-
-        if (!gameStarted) gameStarted = true; // 第一次按键：游戏正式启动
-        BufferDirection(dir);
+        // 第一次按方向键：游戏启动（避免开局蛇自己乱窜）
+        if (!gameStarted && Mathf.Abs(target) > 0.01f) gameStarted = true;
     }
 
     /// <summary>
@@ -1410,6 +1552,81 @@ public class SnakeController : MonoBehaviour
     void ReadGrowInput()
     {
         if (Input.GetKeyDown(KeyCode.Space)) RequestGrow();
+        if (Input.GetKeyDown(KeyCode.W)) RequestDash();
+    }
+
+    /// <summary>
+    /// 当前冲刺速度倍率（1.0 = 正常速度）。冲刺中随时间走一条"升—峰—降"的曲线。
+    ///
+    /// 【曲线设计】
+    ///   进度 p = 已过时间 / 总时长（0 → 1）
+    ///   · p &lt; rise：线性升 1.0 → 峰值（加速段，占 rise 比例）
+    ///   · p ≥ rise：缓出（ease-out）从峰值降回 1.0（滑行段）
+    ///
+    /// 【为什么衰减用"缓出"而不是线性】
+    ///   线性会让速度"匀速掉线"，感觉像有人在往回拽；
+    ///   缓出（1-(1-t)²）是"一开始掉得快、后面越来越慢"，
+    ///   更像物理上的惯性滑行 —— 冲出去之后靠"余速"往前飘 ✓
+    ///
+    /// 【为什么加速段用线性】
+    ///   加速要"干脆"，线性最直接；用曲线会让起步发软，失去冲刺的爆发感。
+    /// </summary>
+    float DashSpeedMultiplier()
+    {
+        if (dashTimer <= 0f || dashTotal <= 0.0001f) return 1f;
+
+        // p: 0（刚按下）→ 1（冲刺结束）
+        float p = Mathf.Clamp01((dashTotal - dashTimer) / dashTotal);
+
+        float rise = Mathf.Clamp(dashRiseRatio, 0.05f, 0.95f);
+
+        if (p < rise)
+        {
+            // 加速段：线性 1.0 → 峰值
+            float t = p / rise;
+            return Mathf.Lerp(1f, dashSpeedMultiplier, t);
+        }
+        else
+        {
+            // 滑行段：峰值 → 1.0，缓出
+            float t = (p - rise) / (1f - rise);     // 0 → 1
+            float eased = 1f - (1f - t) * (1f - t); // ease-out（先快后慢）
+            return Mathf.Lerp(dashSpeedMultiplier, 1f, eased);
+        }
+    }
+
+    /// <summary>
+    /// 冲刺：消耗能量，短时间内让蛇加速前进。
+    ///
+    /// 【为什么用 GetKeyDown】一次按下 = 一次购买，按住不放不该连续扣能量。
+    /// 【为什么先扣费再生效】和 RequestGrow 一致：TrySpend 失败就什么都不改，
+    ///   保证能量不足时按键完全无效果，不会出现"免费冲刺"的漏洞 ✓
+    /// 【为什么要判断已经在冲刺】冲刺中再按一次不该重复扣能量（玩家会连按）。
+    /// </summary>
+    public void RequestDash()
+    {
+        if (energy == null) return;
+
+        // 正在冲刺：忽略（避免连按重复扣费）
+        if (dashTimer > 0f) return;
+
+        int cost = Mathf.Max(1, dashCost);
+        if (!energy.TrySpend(cost))
+        {
+            AudioManager.Instance?.PlayError();
+            Debug.Log($"能量不足，无法冲刺（需要 {cost}，当前 {energy.DefenseEnergy}）");
+            return;
+        }
+
+        dashTotal = Mathf.Max(0.05f, dashDuration);
+        dashTimer = dashTotal;
+
+        // 【冲刺成功暂无音效】（玩家要求：先静音，等以后找到专门的冲刺音再说）
+        //   之前借用的是 PlayBuild()（建造成功音），语义不对 —— 冲刺不是"建造"。
+        //   注意：能量不足时的 PlayError() 仍然保留（那是"不行"的反馈，语义正确）✓
+        // AudioManager.Instance?.PlayBuild();
+
+        Debug.Log($"冲刺！峰值 ×{dashSpeedMultiplier}，持续 {dashTotal:0.0} 秒");
     }
 
     /// <summary>
@@ -1556,35 +1773,6 @@ public class SnakeController : MonoBehaviour
     #region 逻辑移动（每个节拍执行一次）
 
     /// <summary>
-    /// 一个逻辑节拍要做的事：清理过期指令，取出队首方向，尝试移动。
-    /// 这是“消费”缓冲队列的地方。
-    /// </summary>
-    void TryStep()
-    {
-        PurgeExpired();
-
-        Vector2Int dir = moveDir;          // 默认保持当前方向
-        if (buffer.Count > 0)              // 队列里有意图方向：取最老的一个执行
-        {
-            dir = buffer[0].dir;
-            buffer.RemoveAt(0);
-        }
-
-        Vector2Int target = nodes[0].gridPos + dir; // 蛇头下一步的格子
-
-        // 统一的碰撞判定：走不了就交给 OnMoveBlocked —— 它负责“本拍不动 + 按原因决定眩晕多久 + 统一提示”。
-        // 撞地形（边界/自己/核心）与撞敌人走的是同一条路径，不再各写一套。
-        if (!CanMoveTo(target, out string blockReason, out float blockStun))
-        {
-            OnMoveBlocked(blockReason, blockStun);
-            return;
-        }
-
-        DoMove(dir, target);
-        blockHandled = false; // 成功移动，重置阻挡标记
-    }
-
-    /// <summary>
     /// 统一处理“蛇头没能进入目标格”。不管撞的是地形还是敌人，都走这一个入口：
     ///   1) 本拍一定不移动（调用方在调用后立即 return，不会执行 DoMove）；
     ///   2) 触发眩晕：眩晕时长 &gt; 0 时进入眩晕（节拍完全不推进 + 蛇头变警示色 + HUD 显示原因）；
@@ -1618,16 +1806,11 @@ public class SnakeController : MonoBehaviour
         //   蛇自动前进，只"停住"会一直贴着障碍；后退一段才腾出转向空间 ✓
         //   方向取撞击瞬间的反方向，存到 knockbackDir，
         //   由 UpdateFreeMovement 在 knockbackDuration 内平滑走完（不是瞬移）。
-        //   【只在自由移动模式生效】格子版不消费 knockbackRemaining，
-        //     若不判断，切回自由移动时会残留一段位移突然弹一下 ✗
-        if (useFreeMovement)
-        {
-            knockbackDir = -moveDirSmooth;
-            knockbackDir.y = 0f;
-            if (knockbackDir.sqrMagnitude < 0.0001f) knockbackDir = Vector3.back;
-            knockbackDir.Normalize();
-            knockbackRemaining = Mathf.Max(0f, knockbackDistance);
-        }
+        knockbackDir = -moveDirSmooth;
+        knockbackDir.y = 0f;
+        if (knockbackDir.sqrMagnitude < 0.0001f) knockbackDir = Vector3.back;
+        knockbackDir.Normalize();
+        knockbackRemaining = Mathf.Max(0f, knockbackDistance);
 
         RefreshAppearance(); // 立刻换成眩晕色：让玩家明白不是“按键没反应”，而是撞到了东西
         AudioManager.Instance?.PlayStun(); // 撞到东西的闷响：声音比颜色更快让人反应过来
@@ -1689,127 +1872,9 @@ public class SnakeController : MonoBehaviour
         return true; // 可以进入
     }
 
-    /// <summary>
-    /// 真正执行移动（每个逻辑节拍一次）。
-    /// 普通移动：所有节点坐标“接力”——每个节点移动到前一个节点的位置，
-    ///          蛇头进入新格，蛇尾也前移，长度不变。
-    /// 增长移动：头和身体照常前进，但“尾节点本拍原地不动”，并在尾节点之前
-    ///          插入一个新的普通节（新节长在“倒数第二”），长度 +1。
-    ///          这样蛇头始终是同一个方块（不会再变色），蛇尾身份稳定，
-    ///          以后蛇尾挂固定建模时，它永远是最后一节。
-    /// </summary>
-    void DoMove(Vector2Int dir, Vector2Int newHead)
-    {
-        moveDir = dir;
-        int lastIndex = nodes.Count - 1;
-
-        // 动手改坐标之前，先记下每个节点“这一拍从哪来”——表现层要用它当滑行起点（见 UpdateViews）。
-        // 必须放在所有 gridPos 改写之前，否则起点会被覆盖成终点，方块就直接瞬移了。
-        for (int i = 0; i < nodes.Count; i++) nodes[i].fromGridPos = nodes[i].gridPos;
-
-        if (growthPending > 0)
-        {
-            // —— 增长：尾节点本拍原地不动，新节插在尾之前
-            growthPending--;
-
-            // 新节将占据“尾前一格”，即接力前倒数第二个节点的位置，先记住
-            Vector2Int newBodyPos = nodes[lastIndex - 1].gridPos;
-
-            // 除尾外，从倒数第二到 index1 做坐标接力（尾 lastIndex 不动）
-            for (int i = lastIndex - 1; i >= 1; i--)
-            {
-                nodes[i].gridPos = nodes[i - 1].gridPos;
-            }
-            nodes[0].gridPos = newHead; // 蛇头进入新格
-
-            // 创建新普通节，插到尾节点之前（index = lastIndex）
-            // 用 CreateView 统一走模型/方块两套逻辑（旧代码直接 Instantiate(nodePrefab) 会绕过模型）
-            GameObject view = CreateView(newBodyPos, SnakeNodeRole.Body);
-            nodes.Insert(lastIndex, new SnakeNode(newBodyPos, view, SnakeNodeType.Normal, normalNodeHp));
-        }
-        else
-        {
-            // —— 普通移动：从尾到头坐标依次“接力”，尾也前移，长度不变
-            for (int i = lastIndex; i >= 1; i--)
-            {
-                nodes[i].gridPos = nodes[i - 1].gridPos;
-            }
-            nodes[0].gridPos = newHead; // 蛇头进入新格
-        }
-
-        // 新的一拍开始：表现层插值计时归零，方块从各自的 fromGridPos 匀速滑向新的 gridPos
-        viewTimer = 0f;
-        SyncNodeModels();   // 生长会插入新节点 → 头/尾角色可能变化，校正模型
-        RefreshAppearance();
-    }
-
     #endregion
 
     #region 表现层（3D 平滑，纯视觉，不影响玩法）
-
-    /// <summary>
-    /// 每帧把每个方块放到“这一拍应该所在的位置”。
-    /// 【关键：整拍匀速直线滑行，而不是指数逼近（这里被改过一次，值得记住）】
-    ///   逻辑上蛇是每 moveInterval 秒“瞬间跳一格”。最早的写法是让方块用指数平滑
-    ///   （每帧 position = Lerp(position, target, 1 - e^(-k·dt))）去追目标格，看着很“平滑”，
-    ///   但它的速度是前快后慢：每拍开头飞掉九成距离、末尾几乎不动，
-    ///   于是玩家看到的是“窜一下、停一下”——也就是一抽一抽（跟随相机会把这种顿挫放大）。
-    ///   正确做法：用“这一拍已经过去多久 ÷ 整拍时长”当插值系数 p，
-    ///   让方块从 fromGridPos 匀速滑到 gridPos，正好在下一拍开始时抵达。
-    ///   这样每拍末速度不为零，接上下一拍就是连续匀速运动，看不出是一格一格在走。
-    /// </summary>
-    void UpdateViews()
-    {
-        // p = 这一拍走了多少：0 = 刚起步（在上一格），1 = 正好该到下一格
-        float p = moveInterval > 0.0001f ? Mathf.Clamp01(viewTimer / moveInterval) : 1f;
-
-        // 【第一遍：算出每节"原始"插值位置】
-        //   先全部算完再统一平滑 —— 不能边算边改，否则后面的节读到的是已改过的值，
-        //   平滑会顺着链累积放大，蛇会越缩越短 ✗
-        EnsureRawPosBuffer(nodes.Count);
-        for (int i = 0; i < nodes.Count; i++)
-        {
-            Vector3 from = GridWorld(nodes[i].fromGridPos);
-            Vector3 to = GridWorld(nodes[i].gridPos);
-            Vector3 pos = Vector3.Lerp(from, to, p);
-
-            // 沿"身体链"往前一节靠拢一点，压住转弯外侧的缝
-            if (useModelNodes && i > 0 && modelChainPull > 0f)
-            {
-                Vector3 prevFrom = GridWorld(nodes[i - 1].fromGridPos);
-                Vector3 prevTo = GridWorld(nodes[i - 1].gridPos);
-                Vector3 prevPos = Vector3.Lerp(prevFrom, prevTo, p);
-
-                Vector3 chain = prevPos - pos;
-                chain.y = 0f;
-                if (chain.sqrMagnitude > 0.0001f)
-                {
-                    float maxPull = grid.CellSize * 0.5f * modelChainPull;
-                    pos += Vector3.ClampMagnitude(chain, maxPull);
-                }
-            }
-
-            rawPos[i] = pos;
-        }
-
-        // 【第二遍：把折线的尖角"拉圆"，然后写入 transform】
-        //   转弯时相邻三节构成直角，中间那节的位置往"前后两节的中点"靠一点点，
-        //   直角就变成小圆弧 —— 这是让分节蛇看起来连贯的关键一步 ✓
-        //   modelPathSmooth = 0 时完全按原格心（旧行为，会看到折角）
-        for (int i = 0; i < nodes.Count; i++)
-        {
-            Vector3 pos = rawPos[i];
-            if (useModelNodes && modelPathSmooth > 0f && i > 0 && i < nodes.Count - 1)
-            {
-                Vector3 mid = (rawPos[i - 1] + rawPos[i + 1]) * 0.5f;
-                pos = Vector3.Lerp(pos, mid, modelPathSmooth);
-            }
-            nodes[i].view.transform.position = pos;
-        }
-
-        // 【模型版：让长条形模型跟着路径转弯】
-        if (useModelNodes) UpdateModelRotations();
-    }
 
     // 复用的位置缓冲：每帧重写，不产生 GC（List<T> 只在节点数变化时扩容）
     readonly List<Vector3> rawPos = new List<Vector3>();
@@ -2042,6 +2107,26 @@ public class SnakeController : MonoBehaviour
     /// <summary>是否处于碰撞眩晕中（撞地形或撞敌人都算；HUD、音效、炮塔都可以读它做反馈）。</summary>
     public bool IsStunned => stunTimer > 0f;
 
+    /// <summary>是否正在冲刺（W 键加速中）。UI 可以用它做"加速中"提示。</summary>
+    public bool IsDashing => dashTimer > 0f;
+
+    /// <summary>
+    /// 冲刺强度 0~1（1 = 峰值速度，0 = 完全没冲）。
+    /// 【给谁用】冲刺风效（SnakeDashVFX）用它驱动拖尾透明度和粒子发射率 ——
+    ///   这样特效强度和速度曲线完全同步，不会出现"速度已经降了但拖尾还很猛"的割裂 ✗
+    /// 【怎么算】把当前倍率在 [1, 峰值] 区间里归一化：
+    ///   倍率 1.0 → 0；峰值 → 1。
+    /// </summary>
+    public float DashIntensity01
+    {
+        get
+        {
+            if (dashTimer <= 0f) return 0f;
+            float peak = Mathf.Max(1.01f, dashSpeedMultiplier);
+            return Mathf.Clamp01((DashSpeedMultiplier() - 1f) / (peak - 1f));
+        }
+    }
+
     /// <summary>
     /// 最近一次没能移动的原因（"地图边界" / "核心" / "自己的身体" / "敌人"）。
     /// HUD 用它显示“眩晕（撞到 XXX）”，玩家不用猜是撞了什么；以后做音效/震屏也能按原因区分。
@@ -2053,21 +2138,6 @@ public class SnakeController : MonoBehaviour
     /// UI 读它显示“点击蛇身中段建造”的提示；点完（无论成败）会自动变回 false。
     /// </summary>
     public bool IsTurretEditMode => turretEditMode;
-
-    /// <summary>
-    /// 【V5 已不再被调用，保留不删】切换炮塔编辑待命。
-    ///
-    /// 历史：V3/V4 时 E 键调它进入待命。V5 改用底部炮塔卡片后，E 键入口已移除，
-    /// 现在进入/退出待命分别走 EnterTurretEditFromUI / ExitTurretEditFromUI。
-    ///
-    /// 保留它的原因：
-    ///   · 万一以后想加回键盘快捷键（比如数字键 1/2 选炮塔），可以直接复用；
-    ///   · 方便对照"切换语义"与"进入/退出语义"的差别（见下面 Enter 方法的注释）。
-    /// </summary>
-    public void ToggleTurretEditMode()
-    {
-        SetTurretEditMode(!turretEditMode, false);
-    }
 
     /// <summary>建造炮塔要花多少能量（UI 显示价格、判断"买得起吗"时读它）。</summary>
     public int TurretCost => Mathf.Max(1, turretCost);

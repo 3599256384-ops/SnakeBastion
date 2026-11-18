@@ -99,13 +99,6 @@ public class CoreManager : MonoBehaviour
     [Range(0f, 1f)][SerializeField] float dangerThreshold = 0.33f;
     [SerializeField] float dangerPulseSpeed = 0.6f;
 
-    // 【已废弃】缩放脉冲幅度。
-    // 低血时的"放大缩小"效果已移除（会让手动拼接的基地移位/跳动，见 UpdateDangerPulse 的注释）。
-    // 字段保留不删：场景里存着旧值，删掉会变成"未知字段"，也方便以后想恢复时直接用。
-#pragma warning disable 414
-    [SerializeField] float dangerPulseScale = 0.06f;
-#pragma warning restore 414
-
     // 低血时是否让基地"呼吸式泛红"（颜色预警，比缩放更容易被注意到）
     [SerializeField] bool dangerGlow = true;
     // 泛红强度：1 = 完全变成受击红，0.65 = 只是染一层红

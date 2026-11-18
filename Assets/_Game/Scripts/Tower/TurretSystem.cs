@@ -43,12 +43,6 @@ public class TurretSystem : MonoBehaviour
     [SerializeField] float movingRateMultiplier = 0.35f;  // 移动状态下的射速倍率
 
     [Header("火力")]
-    // 【已废弃】射程（格，曼哈顿距离）。
-    //   自由移动后炮塔位置是连续世界坐标，格子距离会失真（斜向更远），改用 rangeWorld。
-    //   保留不删：场景里存着旧值，也方便以后想回退到格子版时直接用。
-#pragma warning disable 414
-    [SerializeField] int range = 4;
-#pragma warning restore 414
     // 射程（世界单位，XZ 平面欧氏距离）。1 格 = 1 单位，所以 4 格 ≈ 4.0
     [SerializeField] float rangeWorld = 4f;
     [SerializeField] int damage = 1;         // 每发伤害；普通敌人 5 血 → 5 发打死
