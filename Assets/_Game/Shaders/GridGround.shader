@@ -1,5 +1,21 @@
 Shader "Custom/GridGround"
 {
+    // =====================================================================
+    // 地面着色器
+    // ---------------------------------------------------------------------
+    // 【历史】这个 shader 原名 GridGround，早期会用 `_LineOpacity` 画一层格子线，
+    //   用来配合"蛇按格子移动"的玩法（一眼看出可行走范围）。
+    //
+    // 【为什么现在删掉格子线】
+    //   蛇已改成连续世界坐标自由移动，**格子不再参与任何玩法判定**（只剩敌人 BFS 用它算路径，
+    //   玩家完全看不到）。地面上的格线纯粹是视觉噪音，还容易让人误以为有格子限制 ✗
+    //   所以本次把所有 `_Line*` / `_Grid*` 代码与参数全部移除，只保留：
+    //     地面贴图 + 法线 + 粗糙度 + AO + 光照 + 边缘淡出
+    //
+    // 【为什么保留边缘淡出】
+    //   地图边缘如果硬切，会看到一条突兀的直线。
+    //   用 smoothstep 把最外圈渐变成"远处植被色"，视觉上自然过渡到背景 ✓
+    // =====================================================================
     Properties
     {
         [Header(Ground Texture)]
@@ -12,16 +28,8 @@ Shader "Custom/GridGround"
         _NormalStrength ("Normal Strength", Range(0, 2)) = 1.0
         _AOStrength ("AO Strength", Range(0, 1)) = 1.0
 
-        [Header(Grid)]
-        _LineColor ("Line Darken Factor", Color) = (0.55, 0.5, 0.42, 1)
-        _GridSize  ("Grid Size", Float) = 1.0
-        _GridOffset ("Grid Offset", Float) = 0.5
-        _LineWidth ("Line Width", Range(0.001, 0.1)) = 0.012
-        _LineOpacity ("Line Opacity", Range(0, 1)) = 0
-        _LineSoftness ("Line Softness", Range(0.0001, 0.05)) = 0.004
-
         [Header(Edge Fade)]
-        _EdgeFadeStart ("Edge Fade Start", Range(0, 1)) = 0.85
+        _EdgeFadeStart ("Edge Fade Start", Range(0, 1)) = 0.92
         _EdgeFadeEnd   ("Edge Fade End", Range(0, 1)) = 1.0
         _EdgeFadeColor ("Edge Fade Color", Color) = (0.18, 0.22, 0.15, 1)
     }
@@ -67,17 +75,11 @@ Shader "Custom/GridGround"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _MainTex_ST;
-                half4  _LineColor;
                 half4  _EdgeFadeColor;
                 float  _Tiling;
                 float  _TextureStrength;
                 float  _NormalStrength;
                 float  _AOStrength;
-                float  _GridSize;
-                float  _GridOffset;
-                float  _LineWidth;
-                float  _LineOpacity;
-                float  _LineSoftness;
                 float  _EdgeFadeStart;
                 float  _EdgeFadeEnd;
                 float  _MapHalfSize;
@@ -97,10 +99,10 @@ Shader "Custom/GridGround"
             {
                 float2 worldUV = IN.positionWS.xz / max(0.001, _Tiling);
 
-                // ===== 1) Albedo: base color =====
+                // ===== 1) Albedo =====
                 half3 groundColor = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, worldUV).rgb;
 
-                // ===== 2) Normal: perturb the surface direction =====
+                // ===== 2) Normal =====
                 half3 normalSample = UnpackNormal(SAMPLE_TEXTURE2D(_NormalTex, sampler_NormalTex, worldUV));
 
                 float3 N = normalize(IN.normalWS);
@@ -111,18 +113,12 @@ Shader "Custom/GridGround"
                 half3 detailN = lerp(half3(0, 0, 1), normalSample, saturate(_NormalStrength));
                 float3 worldNormal = normalize(mul(detailN, TBN));
 
-                // ===== 3) Roughness: how matte the surface is =====
-                //    1 = fully rough (dirt), 0 = mirror.
-                //    We use it to scale the specular highlight: rough = no highlight.
+                // ===== 3) Roughness =====
                 half roughness = SAMPLE_TEXTURE2D(_RoughnessTex, sampler_RoughnessTex, worldUV).r;
-                // Convert roughness to a "specular intensity": rough surface -> almost no spec
                 half specularMask = 1.0h - roughness;
-                // Dirt is matte, so keep the specular very subtle even where roughness is low
                 specularMask *= 0.15h;
 
-                // ===== 4) Ambient Occlusion: darken crevices =====
-                //    AO is stored in the G channel of the combined mask texture.
-                //    A value of 1 = fully open, 0 = deep crevice (no ambient light).
+                // ===== 4) AO =====
                 half ao = SAMPLE_TEXTURE2D(_AOTex, sampler_AOTex, worldUV).g;
                 ao = lerp(1.0h, ao, saturate(_AOStrength));
 
@@ -131,38 +127,23 @@ Shader "Custom/GridGround"
                 float ndotl = dot(worldNormal, mainLight.direction) * 0.5 + 0.5;
                 float bright = ndotl * 0.75 + 0.25;
 
-                // Diffuse (with AO applied: crevices receive less light)
                 half3 diffuse = groundColor * mainLight.color * bright * ao;
 
-                // Cheap specular: Blinn-Phong style highlight, scaled by roughness
                 float3 viewDir = normalize(_WorldSpaceCameraPos - IN.positionWS);
                 float3 halfDir = normalize(mainLight.direction + viewDir);
                 float spec = pow(saturate(dot(worldNormal, halfDir)), 32.0);
                 half3 specular = mainLight.color * spec * specularMask;
 
                 half3 lit = diffuse + specular;
-
-                // Blend between "flat shaded" and "fully lit" by _TextureStrength
                 half3 baseCol = lerp(groundColor * 0.6 * ao, lit, _TextureStrength);
 
-                // ===== 6) Grid lines (darken only, no glow) =====
-                float2 g = IN.positionWS.xz / _GridSize - _GridOffset;
-                float2 dist = abs(g - round(g));
-                float2 fw = fwidth(g);
-
-                float2 aa = clamp(fw, 0.0001, max(0.0001, _LineWidth * 0.6));
-                float2 halfW = max(_LineWidth * 0.5, aa * 0.5);
-                float2 lineAA = 1.0 - smoothstep(halfW - aa, halfW + aa, dist);
-                float lineMask = max(lineAA.x, lineAA.y);
-
-                half3 darkened = baseCol * _LineColor.rgb;
-                half3 withGrid = lerp(baseCol, darkened, lineMask * _LineOpacity);
-
-                // ===== 7) Edge fade into surrounding vegetation =====
+                // ===== 6) 边缘淡出 =====
+                //   把最外圈渐变成"远处植被色"，地图边缘不会出现生硬的直线 ✓
+                //   注意：这里没有任何格子线计算 —— 格线已随格子玩法一起移除。
                 float2 fromCenter = abs(IN.positionWS.xz);
                 float normDist = max(fromCenter.x, fromCenter.y) / max(0.001, _MapHalfSize);
                 float fade = smoothstep(_EdgeFadeStart, _EdgeFadeEnd, normDist);
-                half3 finalColor = lerp(withGrid, _EdgeFadeColor.rgb, fade);
+                half3 finalColor = lerp(baseCol, _EdgeFadeColor.rgb, fade);
 
                 return half4(finalColor, 1.0);
             }

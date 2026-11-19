@@ -56,19 +56,12 @@ public class GridGroundController : MonoBehaviour
     //   踩过的坑：
     //     · 用亮白线 (0.9,0.85,0.7) → 发光感、非常突兀 ✗
     //     · 用绿线 (0.55,0.85,0.55) → 色相差太大，割裂 ✗
-    [SerializeField] Color lineDarkenFactor = new Color(0.55f, 0.5f, 0.42f, 1f);
-    // 线宽：0.012 = 一个格子的 1.2%，1080p 下约 1.5~2 像素（细但看得见）
-    [Range(0.001f, 0.1f)][SerializeField] float lineWidth = 0.012f;
-    // 压暗强度：0 = 完全不画格线（格子逻辑已取消，玩家要求去掉视觉格线）✓
-    //   之前 0.35 是"淡淡的阴影缝"；现在改为 0，地面保持纯 PBR 泥土。
-    //   想找回淡淡的格子感，改回 0.2~0.35 即可。
-    [Range(0f, 1f)][SerializeField] float lineOpacity = 0f;
-    // 柔化宽度：越小线越锐利
-    [Range(0.0001f, 0.05f)][SerializeField] float lineSoftness = 0.004f;
-
     [Header("边缘淡出")]
-    // 从地图半径的百分之几开始淡出（0.85 = 85% 处开始）
-    [Range(0f, 1f)][SerializeField] float edgeFadeStart = 0.85f;
+    // 从地图半径的百分之几开始淡出（0.92 = 92% 处开始，只影响最外一小圈）
+    // 【为什么要 0.92 而不是 0.85】0.85 会让最外 15% 都变成深绿，
+    //   在俯视下看起来像"地图外多了一条带子" ✗
+    //   收到 0.92 后只有最外 8% 渐变，过渡更自然 ✓
+    [Range(0f, 1f)][SerializeField] float edgeFadeStart = 0.92f;
     [Range(0f, 1f)][SerializeField] float edgeFadeEnd = 1f;
     [SerializeField] Color edgeFadeColor = new Color(0.18f, 0.22f, 0.15f, 1f);
 
@@ -81,10 +74,6 @@ public class GridGroundController : MonoBehaviour
     static readonly int RoughnessTexId = Shader.PropertyToID("_RoughnessTex");
     static readonly int AOTexId = Shader.PropertyToID("_AOTex");
     static readonly int AOStrengthId = Shader.PropertyToID("_AOStrength");
-    static readonly int LineColorId = Shader.PropertyToID("_LineColor");
-    static readonly int LineWidthId = Shader.PropertyToID("_LineWidth");
-    static readonly int LineOpacityId = Shader.PropertyToID("_LineOpacity");
-    static readonly int LineSoftnessId = Shader.PropertyToID("_LineSoftness");
     static readonly int EdgeFadeStartId = Shader.PropertyToID("_EdgeFadeStart");
     static readonly int EdgeFadeEndId = Shader.PropertyToID("_EdgeFadeEnd");
     static readonly int EdgeFadeColorId = Shader.PropertyToID("_EdgeFadeColor");
@@ -149,10 +138,6 @@ public class GridGroundController : MonoBehaviour
             mpb.SetFloat(AOStrengthId, 0f);
         }
 
-        mpb.SetColor(LineColorId, lineDarkenFactor);
-        mpb.SetFloat(LineWidthId, lineWidth);
-        mpb.SetFloat(LineOpacityId, lineOpacity);
-        mpb.SetFloat(LineSoftnessId, lineSoftness);
         mpb.SetFloat(EdgeFadeStartId, edgeFadeStart);
         mpb.SetFloat(EdgeFadeEndId, edgeFadeEnd);
         mpb.SetColor(EdgeFadeColorId, edgeFadeColor);

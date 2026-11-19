@@ -153,8 +153,11 @@ public class SnakeController : MonoBehaviour
     //   蛇头是运行时 Instantiate 的，风效组件也只能运行时 AddComponent，
     //   它的 Inspector 在编辑期根本不存在 → 没法预先调参 ✗
     //   放到 SnakeController（场景对象）上，就能在 Inspector 里持久调，并由代码传入 ✓
-    [Header("冲刺风效（拖尾 + 粒子）")]
+    [Header("冲刺风效（粒子）")]
     [SerializeField] SnakeDashVFX.Config dashVFX = SnakeDashVFX.Config.Default;
+
+    // 运行时创建的冲刺风效物体（场景根节点，不在蛇头下）
+    GameObject dashVFXObj;
 
     float dashTimer;                                     // > 0 表示正在冲刺
     float dashTotal;                                     // 本次冲刺总时长（算进度用）
@@ -898,10 +901,34 @@ public class SnakeController : MonoBehaviour
         ApplyNodeTransforms();
     }
 
+    /// <summary>
+    /// 创建冲刺风效物体（只建一次）。
+    ///
+    /// 【为什么是独立物体，不挂在蛇头节点下】
+    ///   蛇头 prefab 的 localScale = (1.5, 1.3, 1.65)，而且本类每帧还会重写 localScale
+    ///   （生长动画 × 血量缩放）。把 TrailRenderer / ParticleSystem 挂上去会：
+    ///     · 拖尾宽度被父级 scale 放大 1.5~1.65 倍 → 参数失真
+    ///     · 粒子在缩放后的空间里生成 → 位置错乱
+    ///     · 每帧 localScale 变化持续干扰 → 渲染不稳定 ✗
+    ///   独立物体（scale 恒为 1）由 SnakeDashVFX 自己每帧跟随蛇头位置，彻底隔离 ✓
+    /// </summary>
+    void EnsureDashVFX()
+    {
+        if (!useDashVFX || dashVFXObj != null) return;
+
+        dashVFXObj = new GameObject("SnakeDashVFX");
+        // 挂在场景根（不设父级）→ scale 天然是 1，不受蛇身缩放污染
+        var vfx = dashVFXObj.AddComponent<SnakeDashVFX>();
+        vfx.ApplyConfig(this, dashVFX);
+    }
+
     /// <summary>首次进入自由移动：把蛇头放到"当前头格心"，朝向设为指向第二节点。</summary>
     void InitFreeMovement()
     {
         if (nodes.Count == 0) return;
+
+        // 冲刺风效：建一个独立物体（不挂在蛇头下），只创建一次
+        EnsureDashVFX();
 
         Vector3 headCenter = GridWorld(nodes[0].gridPos);
         headWorld = headCenter;
@@ -1269,18 +1296,6 @@ public class SnakeController : MonoBehaviour
 
             node.view.transform.position = node.viewWorldPos;
 
-            // ---- 【冲刺风效：自动挂到蛇头】----
-            //   【为什么在运行时挂而不是编辑器里预先挂】蛇头是 Instantiate 出来的，
-            //     编辑器里没有真实实例可挂 ✗
-            //   【为什么只挂一次】用 GetComponent 判空，已有就跳过；
-            //     每帧判断一次的开销可忽略（只有一个节点走这个分支）✓
-            if (i == 0 && useDashVFX && node.view.GetComponent<SnakeDashVFX>() == null)
-            {
-                var vfx = node.view.AddComponent<SnakeDashVFX>();
-                // 把 Inspector 上配好的参数灌进去（否则用的是组件的硬编码默认值）
-                vfx.ApplyConfig(this, dashVFX);
-            }
-
             // ---- 统一缩放：生长动画 × 血量健康度 ----
             //   【为什么合并成一个计算】以前生长动画单独写 localScale；
             //     现在血量缩小也要写，两个各写各的会互相覆盖 ✗
@@ -1621,11 +1636,7 @@ public class SnakeController : MonoBehaviour
         dashTotal = Mathf.Max(0.05f, dashDuration);
         dashTimer = dashTotal;
 
-        // 【冲刺成功暂无音效】（玩家要求：先静音，等以后找到专门的冲刺音再说）
-        //   之前借用的是 PlayBuild()（建造成功音），语义不对 —— 冲刺不是"建造"。
-        //   注意：能量不足时的 PlayError() 仍然保留（那是"不行"的反馈，语义正确）✓
-        // AudioManager.Instance?.PlayBuild();
-
+        AudioManager.Instance?.PlayDash();   // 冲刺音（推进器点火，pitch 拉高压短）
         Debug.Log($"冲刺！峰值 ×{dashSpeedMultiplier}，持续 {dashTotal:0.0} 秒");
     }
 
@@ -2277,6 +2288,12 @@ public class SnakeController : MonoBehaviour
     public Vector3 HeadWorldPos => nodes.Count > 0
         ? GridWorld(nodes[0].gridPos)
         : grid.GridToWorld(new Vector2Int((grid.Width - 1) / 2, (grid.Height - 1) / 2));
+
+    /// <summary>
+    /// 蛇头当前朝向（世界空间的单位向量，XZ 平面）。
+    /// 【给谁用】冲刺风效要让粒子朝"身后"喷，需要知道前方是哪个方向 —— 取反即可。
+    /// </summary>
+    public Vector3 MoveDirectionWorld => moveDirSmooth;
 
     /// <summary>
     /// 蛇头方块的“表现位置”：3D 方块当前实际所在的世界坐标（已被 UpdateViews 逐帧平滑插值过）。

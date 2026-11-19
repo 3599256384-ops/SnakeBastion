@@ -13,6 +13,7 @@
 | kenney_game-icons | Kenney | https://kenney.nl/assets/game-icons | CC0 1.0 | UI 图标（能量/血量/波次/暂停） | 2026-10-19 |
 | kenney_sci-fi-sounds | Kenney | https://kenney.nl/assets/sci-fi-sounds | CC0 1.0 | 发射/命中/爆炸/护盾音效 | 2026-10-19 |
 | kenney_interface-sounds | Kenney | https://kenney.nl/assets/interface-sounds | CC0 1.0 | 按钮/确认/错误音效 | 2026-10-19 |
+| Mixkit Whoosh / Rattle SFX | Mixkit | https://mixkit.co/free-sound-effects/whoosh/ 、https://mixkit.co/free-sound-effects/rattle/ 、https://mixkit.co/free-sound-effects/snake/ | Mixkit Free License（免费可商用，无需署名） | 冲刺音效（08_Dash/：Dash_* whoosh 与 Rattle_327 等） | 2026-11-18 |
 | （蛇头模型，待下载） | Quaternius | https://quaternius.com/packs/ultimateanimatedanimals.html | CC0 1.0 | 蛇头 | |
 | MedusaSnake / Fortnite（美杜莎蛇·堡垒之夜） | Eveston - Elite Big Speakerman - Hugo（Sketchfab，CC-BY 署名） | （下载页链接待补，Sketchfab 模型名 "MedusaSnake/Fortnite"） | CC-BY（署名，允许商用/修改） | 蛇的视觉模型（12_Snake/MedusaSnake.glb） | 2026-11-06 |
 | kenney_nature-kit | Kenney | https://kenney.nl/assets/nature-kit | CC0 1.0 | 地图外围植被（树/岩石/草/灌木/花/蘑菇） | 2026-11-01 |
@@ -28,7 +29,8 @@
 | `detail-crystal.glb` | Kenney Tower Defense Kit (CC0) | `EnergyOrb.prefab` 能量球 | 备选：`detail-crystal-large` / `tower-round-crystals` |
 | `weapon-turret.glb` | Kenney Tower Defense Kit (CC0) | `Snake_Turret.prefab` 蛇身炮台 | 候选：`weapon-cannon` / `tower-round-top-a` / `tower-square-top-a` |
 | `weapon-ammo-cannonball.glb` | Kenney Tower Defense Kit (CC0) | 子弹备选（备用） | 暂未接入 |
-| `magic_orb.glb` | 玩家提供（下载自网络，来源/作者待补） | `EnergyOrb.prefab` 能量球 | 21MB，纹理全部内嵌，带骨骼动画；缩放 1.6 |
+| `magic_orb.glb` | 玩家提供（下载自网络，来源/作者待补） | ~~`EnergyOrb.prefab`~~（已弃用） | 21MB，纹理全部内嵌，带骨骼动画；缩放 1.6 |
+| `a_crystal_planet.glb` | 玩家提供（下载自网络，来源/作者待补） | `EnergyOrb.prefab` 能量球 | **当前版**；2.7MB，单 mesh / 贴图内嵌 / 无动画；原始 2×2×2，缩放 0.27 |
 | `crystal_orb.glb` | **Crystal Orb by tamminen**（Sketchfab） | ~~`Bullet_Crystal.prefab`~~（已弃用） | **CC BY（必须署名）**；转换产物丢失紫色材质，改用 fireball |
 | `fireball.glb` | 玩家提供（来源/作者/许可待补） | ~~`Bullet_Fireball.prefab`~~（已弃用） | 192 碎片 + 376 通道动画，光影渲染不佳、开销大 |
 | `fireball_vfx.glb` | 玩家提供（来源/作者/许可待补） | `Bullet_Fireball.prefab` 炮塔子弹 | **最终版**；2 mesh / 2 材质 / 无动画，红橙自发光写死在材质里；缩放 0.13 |

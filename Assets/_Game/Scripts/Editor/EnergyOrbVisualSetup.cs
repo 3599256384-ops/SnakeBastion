@@ -24,21 +24,21 @@ using UnityEditor;
 public static class EnergyOrbVisualSetup
 {
     const string MenuRoot = "SnakeBastion/";
-    // 【换用玩家新下载的 magic_orb.glb】
-    //   · 全部纹理内嵌（不依赖外部 colormap.png，比上次 Kenney 水晶省心）
-    //   · 带骨骼动画（30 节点 / 4 mesh / 4 材质），Sketchfab 风格魔法球
-    //   · 部分材质 alphaMode=BLEND（半透明水晶层），这是模型本身的设计
-    const string SourcePath = "Assets/_Game/Models/16_MagicOrb/magic_orb.glb";
+    // 【换用玩家新下载的 a_crystal_planet.glb】
+    //   · 贴图内嵌（JPEG 在 bufferView 里），没有任何外部依赖
+    //   · 单 mesh / 单材质 / 无骨骼 / 无动画 → 渲染开销极低
+    //   · 标准 2×2×2 球体，缩放到 0.30 就是 0.6 世界单位
+    const string SourcePath = "Assets/_Game/Models/19_CrystalPlanet/a_crystal_planet.glb";
     const string PrefabPath = "Assets/_Game/Prefabs/EnergyOrb.prefab";
 
-    // 【为什么是 1.6】
-    //   实测 magic_orb.glb 原始包围盒 0.24 × 0.37 × 0.24，最大边 0.366，
-    //   比之前的 detail-crystal(0.425) 还小一点。
-    //   乘 1.6 → 约 0.59，和旧 Sphere(0.6) 相当，在 59×59 大地图俯视下看得清 ✓
+    // 【为什么是 0.27】
+    //   实测 a_crystal_planet.glb 原始包围盒 2.0002 × 1.9990 × 1.9985，最大边 2.0002。
+    //   目标直径 ≈ 0.54（玩家反馈 0.30 略大，收缩 10%）：
+    //     0.54 ÷ 2.0002 = 0.2699 ≈ 0.27 ✓
     //   模型原始尺寸用 glb 的 POSITION accessor min/max 量出来，不靠猜。
-    const float DefaultScale = 1.6f;
+    const float DefaultScale = 0.27f;
 
-    [MenuItem(MenuRoot + "34. 能量球换成魔法球（magic_orb）", false, 34)]
+    [MenuItem(MenuRoot + "34. 能量球换成水晶星球（a_crystal_planet）", false, 34)]
     public static void Apply()
     {
         if (!System.IO.File.Exists(SourcePath))

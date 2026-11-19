@@ -108,17 +108,11 @@ Material:
     - _DstBlend: 0
     - _DstBlendAlpha: 0
     - _EdgeFadeEnd: 1
-    - _EdgeFadeStart: 0.85
+    - _EdgeFadeStart: 0.92
     - _EnvironmentReflections: 1
     - _GlossMapScale: 0
     - _Glossiness: 0
     - _GlossyReflections: 0
-    - _GridOffset: 0.5
-    - _GridSize: 1
-    - _LineGlow: 2
-    - _LineOpacity: 0
-    - _LineSoftness: 0.006
-    - _LineWidth: 0.02
     - _Metallic: 0
     - _NormalStrength: 1
     - _OcclusionStrength: 1
@@ -140,7 +134,6 @@ Material:
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EdgeFadeColor: {r: 0.17999998, g: 0.21999997, b: 0.14999998, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
-    - _LineColor: {r: 0.55, g: 0.72, b: 0.42, a: 1}
     - _SpecColor: {r: 0.19999996, g: 0.19999996, b: 0.19999996, a: 1}
   m_BuildTextureStacks: []
 --- !u!114 &6882727072681391938

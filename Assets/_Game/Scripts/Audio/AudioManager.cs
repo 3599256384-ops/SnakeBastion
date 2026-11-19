@@ -54,6 +54,8 @@ public class AudioManager : MonoBehaviour
     [SerializeField] AudioClip errorClip;
     [Tooltip("蛇撞到障碍（眩晕）")]
     [SerializeField] AudioClip stunClip;
+    [Tooltip("W 键冲刺（推进器点火音，播放时提高 pitch 缩短到 ~0.6 秒）")]
+    [SerializeField] AudioClip dashClip;
     [Tooltip("胜利")]
     [SerializeField] AudioClip victoryClip;
     [Tooltip("失败")]
@@ -119,6 +121,11 @@ public class AudioManager : MonoBehaviour
     /// <summary>
     /// 播放一个音效（内部统一入口）。
     /// clip 为 null 直接返回：这就是"留空 = 静默"的实现。
+    ///
+    /// 【pitch 参数的两种用法】
+    ///   · pitchJitter &gt; 0：随机微抖动（默认用法，避免机关枪复读感）
+    ///   · pitchJitter &lt; 0：绝对值作为**固定音高**（-1.6 = 固定 pitch 1.6）
+    ///     冲刺音就是靠这个把 2.5 秒的推进器音压到 ~0.6 秒 ✓
     /// </summary>
     void Play(AudioClip clip, float volumeScale = 1f, float pitchJitter = 0f)
     {
@@ -133,10 +140,16 @@ public class AudioManager : MonoBehaviour
         AudioSource src = pool[poolCursor];
         poolCursor = (poolCursor + 1) % pool.Length; // 轮转：用完这一个就换下一个
 
-        // 音高微抖动：同一个 clip 连播时不会听起来像机关枪复读
-        // （pitch 只对本次播放生效，下一次会重新设置）
-        src.pitch = pitchJitter > 0f ? 1f + Random.Range(-pitchJitter, pitchJitter) : 1f;
-        src.PlayOneShot(clip, Mathf.Clamp01(masterVolume * sfxVolume * volumeScale));
+        // 音高：正数=随机微抖动（同一 clip 连播不复读）；负数=固定音高（如冲刺音压短时长）
+        if (pitchJitter < 0f)
+            src.pitch = -pitchJitter;
+        else
+            src.pitch = pitchJitter > 0f ? 1f + Random.Range(-pitchJitter, pitchJitter) : 1f;
+        // 音量上限放宽到 2：冲刺音需要比普通音效更响（volumeScale > 1）才能突出，
+        //   Clamp01 会把它卡死在 1.0 ✗
+        //   【为什么安全】masterVolume / sfxVolume 默认都是 1，其它音效 volumeScale 都 ≤ 1，
+        //   所以只有显式写 > 1 的冲刺音会超过 1.0，不会整体爆音 ✓
+        src.PlayOneShot(clip, Mathf.Clamp(masterVolume * sfxVolume * volumeScale, 0f, 2f));
     }
 
     // ===== 对外的语义化接口 =====
@@ -168,6 +181,17 @@ public class AudioManager : MonoBehaviour
 
     /// <summary>蛇撞到障碍眩晕。</summary>
     public void PlayStun() => Play(stunClip, 0.5f, 0.1f);
+
+    /// <summary>
+    /// W 键冲刺。
+    /// 【pitch = 1.6】响尾蛇 rattle 原音约 1.4 秒，冲刺 0.6 秒。
+    ///   1.4 ÷ 1.6 ≈ 0.9 秒，接近冲刺时长；
+    ///   同时音高升高让"咔哒咔哒"更急促，像蛇被激怒后快速摆动尾巴 ✓
+    /// 【音量 1.5】冲刺是玩家主动触发的高光时刻，要比普通音效更响才够"爽"。
+    ///   （音量上限已放宽到 2，见 Play 方法）✓
+    ///   （pitch 传负数表示固定音高，见 Play 方法注释）
+    /// </summary>
+    public void PlayDash() => Play(dashClip, 1.85f, -1.6f);
 
     /// <summary>胜利。</summary>
     public void PlayVictory() => Play(victoryClip, 1f);
