@@ -93,6 +93,13 @@ public class SnakeDashVFX : MonoBehaviour
         ps = GetComponent<ParticleSystem>();
         if (ps == null) ps = gameObject.AddComponent<ParticleSystem>();
 
+        // 【必须先 Stop 再改 duration】
+        //   ParticleSystem 一旦在播放，main.duration 是只读的 —— 直接赋值会报
+        //   "Setting the duration while system is still playing is not supported" ✗
+        //   StopEmittingAndClear = 停止发射并清空已有粒子，之后才能安全改参数。
+        //   （这是每次启动都刷 2 条警告的原因之一）
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
         var main = ps.main;
         main.duration = 1f;
         main.loop = true;

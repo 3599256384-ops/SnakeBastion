@@ -69,20 +69,12 @@ public class SnakeController : MonoBehaviour
     [SerializeField] float headYawOffset = 180f;
     [SerializeField] float tailYawOffset = 0f;
 
-    // 【路径圆滑度】0~1：把每节位置往"前后两节中点"拉一点，直角折线变圆弧。
-    //   0 = 严格按格心（会看到折角）；越大越圆，但太大会让蛇身缩短/挤成一团。
-    [Range(0f, 1f)][SerializeField] float modelPathSmooth = 0.45f;
-
     // 【身段沿长轴(X)的额外缩放】
-    //   平口段长度约 0.45（extent.x=0.225 的两倍），乘 prefab scale.x=2 后约 0.9，
-    //   比一格(1.0)略短 → 相邻段之间出现空隙 ✗
+    //   平口段长度约 0.45（extent.x=0.225 的两倍），乘 prefab scale.x=1.8 后约 0.9，
+    //   比节距(1.2)略短 → 相邻段之间出现空隙 ✗
     //   乘上这个系数把段"拉长"到正好贴住；1.0 = 不额外缩放。
+    //   【只影响中段(Body)】头尾保留 prefab 自带缩放，不参与。
     [Range(0.8f, 2f)][SerializeField] float bodyLengthScale = 1.15f;
-
-    // 【身段沿"身体链"的靠拢量】0~1
-    //   转弯时把每节往前一节方向挪一点，让长条段彼此叠住、不露缝。
-    //   0 = 严格按格心（旧行为，转弯会散架）；1 = 最多挪半格。
-    [Range(0f, 1f)][SerializeField] float modelChainPull = 0.45f;
 
     [Header("关节连接器（盖住转弯缝隙）")]
     // 【为什么需要】每节模型是刚性长条，转弯时外侧必然张开楔形缝 —— 这是几何问题，
@@ -179,6 +171,13 @@ public class SnakeController : MonoBehaviour
     //   35  = 留一点自然拖尾，转弯能看出蛇形 ✓（本次按玩家反馈调低）
     //   可在 Inspector 里慢慢试：越小越软，10 以下会明显拖沓。
     [SerializeField] float bodyFollowSharpness = 35f;
+
+    // 【驻守时冻结身体跟随】（玩家要求）
+    //   按住 Shift 时身体不再跟随蛇头，位置完全保持不变 →
+    //   能保持住当前弯曲的"S 形"姿态，而不是被拉成一条直线 ✓
+    //   松开 Shift 后自动恢复跟随（身体会平滑追上去）。
+    //   想对比效果就取消勾选。
+    [SerializeField] bool freezeBodiesWhileStationary = true;
 
     [Header("生长动画（新节慢慢拉长）")]
     // 【为什么需要】旧逻辑是 CreateNode 后新节立刻以全尺寸出现 → "啪"地多一节，很突兀 ✗
@@ -1031,6 +1030,23 @@ public class SnakeController : MonoBehaviour
     void ChainFollowBodies()
     {
         if (nodes.Count == 0) return;
+
+        // ===== 【驻守冻结跟随】（玩家要求）=====
+        // 按住 Shift 时蛇头不再前进，但身体如果继续"跟随"，就会按链式规则
+        // 被一节节拉直（因为头不动了，身体都朝头靠拢）→ 蛇身变成一条直线 ✗
+        //
+        // 【为什么直接 return 而不是改 blend】只要还调用 PlaceNode，身体位置就会被
+        // 朝 target 拖动，哪怕 blend 很小也一样会慢慢变直 ✗
+        // 彻底跳过 = 身体位置完全保持不变 → 能保持住弯曲的"S 形"姿态 ✓
+        //
+        // 【为什么头还是要摆】头固定在原地（stationary 时不前进），
+        // 但 ApplyNodeTransforms 仍需要读 node.viewWorldPos 来摆模型，
+        // 所以头的位置要在返回前写好。
+        if (stationary && freezeBodiesWhileStationary)
+        {
+            PlaceNode(0, headWorld);
+            return;   // 身体节位置一律不动
+        }
 
         float spacing = Mathf.Max(0.05f, bodySpacing);
         // 拉满后 1-exp(-100*dt) ≈ 1（60fps 下 dt=0.016 → 0.998），等同瞬时
@@ -1955,9 +1971,9 @@ public class SnakeController : MonoBehaviour
             //     玩家要的是"头一转，全身立刻跟上"，不是拖泥带水。
             //
             //   【那平滑从哪来？】来自"空间"，不是"时间"：
-            //     · 每节位置是连续插值的（Lerp(from,to,p)），整条蛇同一拍同步推进
+            //     · 每节位置由 ChainFollowBodies 连续跟随（不是按格跳）
             //     · 朝向用中心差分（前一节 − 后一节），算出的方向随位置连续变化
-            //     · modelPathSmooth 把折线拉成圆弧
+            //     · 蛇头用 headTurnSpeed 慢转 → 轨迹是平缓的弧，不是直角折线
             //   三者都是**当帧即时生效**的几何圆角，所以既圆滑、又零延迟 ✓
             //   再叠 Slerp 只会引入时间滞后，是多余且有害的 ✗
             node.view.transform.rotation = look * fix;

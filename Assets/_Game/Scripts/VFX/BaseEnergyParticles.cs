@@ -70,6 +70,12 @@ public class BaseEnergyParticles : MonoBehaviour
 
         ps = go.AddComponent<ParticleSystem>();
 
+        // 【必须先 Stop 再改 duration】
+        //   ParticleSystem 一旦在播放，main.duration 是只读的 —— 直接赋值会报
+        //   "Setting the duration while system is still playing is not supported" ✗
+        //   AddComponent 后系统处于播放态，所以要先 Stop + Clear。
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
         // ---- 主模块 ----
         var main = ps.main;
         main.duration = 5f;
