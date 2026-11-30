@@ -122,6 +122,7 @@ public class WaveManager : MonoBehaviour
     [SerializeField] bool logSpawnDetails = true;
 
     [Header("开局备战期")]
+    // 【为什么字段名是 prepTime 而不是沿用 startDelay】
     // 开局到第一波之间的时间（秒）：这段时间场上没有任何敌人，玩家专心吃能量球、长身体、造炮塔。
     // 20 秒 ≈ 吃掉场上 4 个球 + 等 1 轮刷新（具体理由见文件头“为什么要有备战期”）。
     // 想更硬核就改小、想让新手更舒服就改大，都属于纯数值调参，不用动代码。
@@ -142,6 +143,13 @@ public class WaveManager : MonoBehaviour
 
     Coroutine running;   // 正在跑的主协程；非 null 表示波次已开始（防止重复启动两套波次）
     int spawnPointIndex; // 固定出生点的轮询下标
+
+    // ===== 关卡（选关界面选中的那一关）=====
+    // 运行时会从 GameProgress.CurrentLevel 套用，套用结果记在这里供 HUD/结算读取
+    LevelConfig appliedLevel;
+
+    /// <summary>本局实际使用的关卡（没选关卡时为 null）。结算界面读它显示"第几关"。</summary>
+    public LevelConfig AppliedLevel => appliedLevel;
 
     /// <summary>当前波次序号（从 1 开始；0 = 还没开始）。</summary>
     public int CurrentWave { get; private set; }
@@ -201,6 +209,10 @@ public class WaveManager : MonoBehaviour
             return;
         }
 
+        // ===== 【关卡配置覆盖】在选关界面选了关卡，就用它的数据 =====
+        //   注意顺序：必须在 Prewarm 之前套用，否则预热按的还是旧的 waves[0].count ✗
+        ApplyLevelConfig();
+
         // 依赖没接线时自动找一次（本组件是后加到场景的，新字段在场景 YAML 里不存在，载入即 null）
         if (grid == null) grid = FindObjectOfType<GridManager>();
         if (snake == null) snake = FindObjectOfType<SnakeController>();
@@ -218,12 +230,46 @@ public class WaveManager : MonoBehaviour
             enemiesRoot = go.transform;
         }
 
-        // 预热敌人：开局按“第一波的数量”先把敌人生成好放进池里。
+        // 预热敌人：开局按"第一波的数量"先把敌人生成好放进池里。
         // 为什么按第一波数量：它正好覆盖第一波同时在场的最多只数，之后复用即可；
         // 而且不用多添一个要策划填的参数（填少了会临时创建，填多了白建）。
         if (waves.Count > 0) SimplePool.Prewarm(enemyPrefab, waves[0].count, enemiesRoot);
 
         if (autoStart) StartAllWaves();
+    }
+
+    /// <summary>
+    /// 如果选关界面设置了 CurrentLevel，就把它的波次数据套用到本组件。
+    ///
+    /// 【为什么要有这一步】
+    ///   关卡配置是独立资产（LevelConfig），而本组件在场景里存着自己的一份 waves。
+    ///   不套用的话，无论玩家选哪一关，玩起来都是 Inspector 里那一份 ✗
+    ///
+    /// 【为什么直接覆盖 waves 而不是"引用"】
+    ///   本组件的所有逻辑都读 this.waves，直接替换成关卡的那份最省事，
+    ///   不用把 waves 改成"从 LevelConfig 现取"，避免改动一大片已有代码 ✓
+    ///   注意：LevelConfig.waves 是引用传递，所以这里要复制一份，避免运行时改到资产 ✗
+    ///
+    /// 【没有 CurrentLevel 时怎么办】
+    ///   直接用场景里配的 waves —— 这样"直接在编辑器里 Play 主场景"依然能跑，
+    ///   不影响以前的调试流程 ✓
+    /// </summary>
+    void ApplyLevelConfig()
+    {
+        LevelConfig level = GameProgress.CurrentLevel;
+        if (level == null) return;
+
+        appliedLevel = level;
+
+        // 复制波次列表（不直接引用资产里的 List，避免运行时意外改到资产）
+        waves = new List<WaveConfig>(level.waves);
+        prepTime = level.prepTime;
+
+        // 【关卡差异只体现在敌人质量和数量上】冲刺/炮塔每关都有，不做开关。
+        //   以后要在特定关卡给蛇新技能，可以在这里扩展（比如读 level.extraSkills）。
+
+        Debug.Log($"【关卡】已套用「{level.levelName}」：{waves.Count} 波 / 共 {level.TotalEnemies} 敌，" +
+                  $"备战 {prepTime:0} 秒");
     }
 
     /// <summary>

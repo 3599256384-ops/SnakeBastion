@@ -1,0 +1,38 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3489e95ff7f66e845ad1c26ad76afbfb, type: 3}
+  m_Name: Level_01
+  m_EditorClassIdentifier: 
+  levelName: "\u7B2C 1 \u5173"
+  description: "\u719F\u6089\u86C7\u7684\u64CD\u63A7\u4E0E\u70AE\u5854\u5EFA\u9020"
+  order: 1
+  requirePreviousCleared: 0
+  prepTime: 25
+  waves:
+  - count: 20
+    spawnInterval: 2
+    delayAfter: 15
+    archetypeIndex: 0
+    mixArchetypeIndex: 1
+    mixChance: 0.3
+  - count: 30
+    spawnInterval: 1.5
+    delayAfter: 13
+    archetypeIndex: 0
+    mixArchetypeIndex: 1
+    mixChance: 0.4
+  - count: 45
+    spawnInterval: 1.2
+    delayAfter: 10
+    archetypeIndex: 0
+    mixArchetypeIndex: 1
+    mixChance: 0.5
