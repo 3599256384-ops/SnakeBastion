@@ -246,16 +246,7 @@ public class EnemyAI : MonoBehaviour
         return false;
     }
 
-    /// <summary>
-    /// 有没有敌人"靠近"这个世界坐标（圆-圆距离判定）。
-    ///
-    /// 【为什么需要这个重载】
-    ///   蛇改成自由移动后，蛇头的位置是连续的世界坐标，不再落在格子中心。
-    ///   如果用 IsAnyEnemyAt(格子) 判定，斜向移动时会在格线附近抖动（这一帧算这格、下一帧算那格）✗
-    ///   直接比世界距离，判定连续、无抖动 ✓
-    ///
-    /// 【为什么用 XZ 平面距离】地面是平的，y 恒为 0（蛇头和敌人都贴地），带 y 会误判。
-    /// </summary>
+    /// <summary>有没有敌人"靠近"这个世界坐标（圆-圆距离判定）。</summary>
     public static bool IsAnyEnemyNear(Vector3 worldPos, float radius)
     {
         float sqr = radius * radius;
@@ -271,6 +262,34 @@ public class EnemyAI : MonoBehaviour
             if (dx * dx + dz * dz <= sqr) return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// 找出所有"靠近"这个世界坐标的敌人，填进 results 列表（复用列表，避免每次 new）。
+    ///
+    /// 【为什么需要"返回全部"而不是只返回一个】
+    ///   冲刺撞击时，蛇头可能同时贴上 2~3 只敌人（敌人拥挤时很常见）。
+    ///   如果只取第一个，其余几只就像"被蛇穿过去"一样不受伤 ✗
+    ///   返回全部 → 一次冲刺能把撞到的每一只都咬到 ✓
+    ///
+    /// 【为什么用 List 参数而不是返回数组】每帧都 new 一个数组会制造 GC 垃圾，
+    ///   调用方持有复用的列表即可（项目里 edgeBuffer / waveEnemies 都是这个习惯）。
+    /// </summary>
+    public static void FindEnemiesNear(Vector3 worldPos, float radius, List<EnemyAI> results)
+    {
+        results.Clear();
+        float sqr = radius * radius;
+
+        for (int i = 0; i < Active.Count; i++)
+        {
+            EnemyAI e = Active[i];
+            if (e == null || e.IsDead) continue;
+
+            Vector3 p = e.transform.position;
+            float dx = p.x - worldPos.x;
+            float dz = p.z - worldPos.z;
+            if (dx * dx + dz * dz <= sqr) results.Add(e);
+        }
     }
 
     #region 初始化

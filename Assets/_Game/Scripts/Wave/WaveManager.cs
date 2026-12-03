@@ -163,6 +163,16 @@ public class WaveManager : MonoBehaviour
     /// <summary>总波数。</summary>
     public int TotalWaves => waves.Count;
 
+    /// <summary>
+    /// 下一波倒计时剩余秒数（>0 = 两波之间的建设期，正在等下一波）。
+    /// 【和 PrepTimeRemaining 的区别】
+    ///   PrepTimeRemaining = 开局到第 1 波（只在游戏开始时 >0）
+    ///   NextWaveCountdown = 第 N 波清空后到第 N+1 波（每两波之间都会 >0）
+    /// 【为什么拆成两个而不是合并】合并的话 UI 分不清"游戏刚开还没打"和"打完一波在等下一波"，
+    ///   文案会写错（"即将来袭" vs "下一波"）✗
+    /// </summary>
+    public float NextWaveCountdown { get; private set; }
+
     /// <summary>本波是否已经清空（清空后会在 delayAfter 秒进入下一波）。</summary>
     public bool IsWaveCleared { get; private set; }
 
@@ -335,7 +345,21 @@ public class WaveManager : MonoBehaviour
             IsWaveCleared = true;
             OnWaveCompleted?.Invoke(CurrentWave);
 
-            if (i < waves.Count - 1) yield return new WaitForSeconds(w.delayAfter);
+            // ===== 【波间倒计时】用逐帧递减代替 WaitForSeconds =====
+            // 【为什么不用 yield return new WaitForSeconds(w.delayAfter)】
+            //   那样 UI 拿不到"还有几秒下一波"，只能干等，玩家不知道还剩多久 ✗
+            //   改成逐帧递减 + 暴露 NextWaveCountdown，HUD 就能显示秒数 ✓
+            //   （和开局备战期 PrepTimeRemaining 的思路一致）
+            if (i < waves.Count - 1)
+            {
+                NextWaveCountdown = w.delayAfter;
+                while (NextWaveCountdown > 0f)
+                {
+                    NextWaveCountdown -= Time.deltaTime;
+                    yield return null;
+                }
+                NextWaveCountdown = 0f;
+            }
         }
 
         IsAllWavesDone = true;

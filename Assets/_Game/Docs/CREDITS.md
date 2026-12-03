@@ -16,6 +16,7 @@
 | Mixkit Whoosh / Rattle SFX | Mixkit | https://mixkit.co/free-sound-effects/whoosh/ 、https://mixkit.co/free-sound-effects/rattle/ 、https://mixkit.co/free-sound-effects/snake/ | Mixkit Free License（免费可商用，无需署名） | 冲刺音效（08_Dash/：Dash_* whoosh 与 Rattle_327 等） | 2026-11-18 |
 | Mixkit Win SFX | Mixkit | https://mixkit.co/free-sound-effects/win/ | Mixkit Free License（免费可商用，无需署名） | 胜利音效候选（09_Victory/：Victory_* 共 10 个，默认 2013） | 2026-11-19 |
 | Mixkit Action Music | Mixkit | https://mixkit.co/free-stock-music/tag/action/ | Mixkit Free License（免费可商用，无需署名） | 背景音乐候选（10_BGM/：BGM_* 共 5 首） | 2026-11-19 |
+| Mixkit Menu Music | Mixkit | https://mixkit.co/free-stock-music/ | Mixkit Free License（免费可商用，无需署名） | **主菜单背景音乐**（10_BGM/Menu_SereneView.mp3，1:54）—— 其余 5 首候选已删除 | 2026-12-02 |
 | SLOW MOTION (CASTLE. Remix) | Jonah Marais & Castle. | https://music.apple.com/us/song/slow-motion-castle-remix/1796158387 | **⚠️ 商业版权歌曲，非 CC0/免费** | **当前背景音乐**（10_BGM/SLOW_MOTION_CASTLE_Remix.m4a，从 B站 BV1XdNs6zEkG 提取）**仅限本地/答辩演示，不可商用发布**；商用请换 Mixkit 曲目 | 2026-11-19 |
 | （蛇头模型，待下载） | Quaternius | https://quaternius.com/packs/ultimateanimatedanimals.html | CC0 1.0 | 蛇头 | |
 | MedusaSnake / Fortnite（美杜莎蛇·堡垒之夜） | Eveston - Elite Big Speakerman - Hugo（Sketchfab，CC-BY 署名） | （下载页链接待补，Sketchfab 模型名 "MedusaSnake/Fortnite"） | CC-BY（署名，允许商用/修改） | 蛇的视觉模型（12_Snake/MedusaSnake.glb） | 2026-11-06 |

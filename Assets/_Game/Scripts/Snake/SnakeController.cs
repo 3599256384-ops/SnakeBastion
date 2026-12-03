@@ -141,6 +141,20 @@ public class SnakeController : MonoBehaviour
     // 是否给蛇头自动加"冲刺风效"（拖尾 + 速度粒子）。
     //   纯视觉、不影响手感；想关掉对比就取消勾选 ✓
     [SerializeField] bool useDashVFX = true;
+
+    [Header("冲刺撞击（咬敌人）")]
+    // 【冲刺时撞到敌人】：不后退、不眩晕，改为咬伤敌人 + 继续前进
+    //   非冲刺状态保持原逻辑（撞到就后退）
+    [SerializeField] int dashDamage = 3;                 // 咬一口的伤害（普通兵 8 血 → 3 口咬死）
+    // 撞击粒子：数量偏多、颜色暖橙红，像"咬出血花"
+    [SerializeField] Color dashHitColor = new Color(1f, 0.45f, 0.2f, 1f);
+    [SerializeField] int dashHitParticles = 22;
+    // 找附近敌人用的复用缓冲区（避免每帧 new List 制造 GC）
+    readonly List<EnemyAI> dashHitBuffer = new List<EnemyAI>();
+    // 【本次冲刺已经咬过的敌人】用来去重，保证同一只敌人一次冲刺只挨一口。
+    //   为什么需要：冲刺 0.6 秒 ≈ 36 帧，碰撞检测每帧都跑，
+    //   不去重的话同一只敌人会被连续咬 36 次 → 一碰就死 ✗
+    readonly HashSet<EnemyAI> dashHitEnemies = new HashSet<EnemyAI>();
     // 【冲刺风效的全部参数】放在这里而不是 SnakeDashVFX 上，是因为：
     //   蛇头是运行时 Instantiate 的，风效组件也只能运行时 AddComponent，
     //   它的 Inspector 在编辑期根本不存在 → 没法预先调参 ✗
@@ -1543,6 +1557,56 @@ public class SnakeController : MonoBehaviour
         }
 
         // ---- ④ 敌人 ----
+        // 【冲刺撞击：不后退，改为咬伤敌人】（玩家要求）
+        //   冲刺时蛇头撞到敌人 → 不触发眩晕/后退，而是对敌人造成伤害 + 播特效，
+        //   并且**允许蛇继续前进**（穿过这只敌人），这样才有"冲过去咬一口"的感觉 ✓
+        //   非冲刺状态下保持原逻辑：撞到敌人 → 眩晕 + 后退 ✗
+        if (IsDashing)
+        {
+            // 找出这一帧撞到的所有敌人（可能一次撞到 2~3 只）
+            EnemyAI.FindEnemiesNear(pos, r + enemyRadius, dashHitBuffer);
+
+            if (dashHitBuffer.Count > 0)
+            {
+                bool hitSomething = false;
+
+                for (int i = 0; i < dashHitBuffer.Count; i++)
+                {
+                    EnemyAI e = dashHitBuffer[i];
+                    if (e == null || e.IsDead) continue;
+
+                    // ===== 【关键：同一次冲刺里，每只敌人只咬一次】=====
+                    // 【为什么必须去重】冲刺持续 0.6 秒 ≈ 36 帧，而 CanMoveToWorld 每帧都会调。
+                    //   如果不去重，同一只敌人会被连续咬 36 次 → 3×36 = 108 伤害 → 一碰就死 ✗
+                    //   这正是"敌人一撞就死"的根因。
+                    //
+                    // 【为什么用"已咬过的敌人集合"而不是时间冷却】
+                    //   时间冷却会遇到"冷却刚好结束、蛇还没走开 → 又咬一次"的边界问题；
+                    //   用集合就非常明确：这次冲刺内咬过的，直接跳过 ✓
+                    //   冲刺结束时清空集合（见 RequestDash），下一次冲刺可以重新咬。
+                    if (dashHitEnemies.Contains(e)) continue;
+
+                    dashHitEnemies.Add(e);
+                    hitSomething = true;
+
+                    // 【为什么用 TakeDamage】它内部已经处理了：
+                    //   · 扣血 → 死亡还给对象池
+                    //   · 没死 → 调 FlashOnHit() 闪红 ✓（玩家要的"受击闪红"免费得到）
+                    e.TakeDamage(dashDamage);
+
+                    // 在撞击位置炸一小团粒子（暖橙红，像咬出血花）
+                    VFXBurst.Play(e.transform.position + Vector3.up * 0.35f,
+                                  dashHitColor, dashHitParticles);
+                }
+
+                if (hitSomething) AudioManager.Instance?.PlayHit();   // 咬中的反馈音
+                dashHitBuffer.Clear();
+            }
+
+            // 【关键】冲刺时即使撞到敌人也返回 true → 蛇头继续前进，不后退不眩晕 ✓
+            return true;
+        }
+
         if (EnemyAI.IsAnyEnemyNear(pos, r + enemyRadius))
         {
             reason = "敌人";
@@ -1652,6 +1716,10 @@ public class SnakeController : MonoBehaviour
         dashTotal = Mathf.Max(0.05f, dashDuration);
         dashTimer = dashTotal;
 
+        // 【清空"已咬过的敌人"记录】新一次冲刺，每只敌人可以重新被咬一口。
+        //   不去清的话，上局咬过的敌人这一局就再也咬不到了 ✗
+        dashHitEnemies.Clear();
+
         AudioManager.Instance?.PlayDash();   // 冲刺音（推进器点火，pitch 拉高压短）
         Debug.Log($"冲刺！峰值 ×{dashSpeedMultiplier}，持续 {dashTotal:0.0} 秒");
     }
@@ -1720,7 +1788,17 @@ public class SnakeController : MonoBehaviour
         // 一次待命只换一次点击：点完立刻退出待命，无论有没有真的建成
         bool built = TryBuildTurretAtMouse();
         SetTurretEditMode(false, built);
+
+        // 【修复"建造炮塔瞬间会开火"】（玩家反馈）
+        //   点击蛇身建造的那一帧，鼠标还按着；炮塔已建好 →
+        //   下一帧 TurretSystem 就会把"按住左键"当成开火指令，打出一发 ✗
+        //   这里通知炮塔系统：屏蔽开火，直到玩家松开鼠标 ✓
+        if (turretSystem == null) turretSystem = FindObjectOfType<TurretSystem>();
+        if (turretSystem != null) turretSystem.SuppressFireUntilMouseUp();
     }
+
+    // 缓存炮塔系统引用（TurretSystem 在场景里可能后于本组件存在）
+    TurretSystem turretSystem;
 
     /// <summary>
     /// 待命期间每帧更新悬停目标：只有“现在真能建造”的节点才高亮

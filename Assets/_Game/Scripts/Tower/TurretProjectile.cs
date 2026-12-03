@@ -3,75 +3,148 @@ using UnityEngine;
 /* =====================================================================
  * 炮塔子弹 TurretProjectile
  * ---------------------------------------------------------------------
- * 行为：从炮塔飞向目标敌人，命中时结算伤害，然后回收到对象池。
+ * 【本版改成"自由飞行"】（玩家要求：炮塔跟随鼠标瞄准，手动开火）
+ *   旧行为：追踪某个敌人，命中才结算，目标没了就自己回收。
+ *   新行为：
+ *     · 发射时只给一个**方向**，不再绑定敌人
+ *     · 直线飞行，不追踪 —— 所以"瞄准"才有意义（打偏就是真打偏了）✓
+ *     · 命中任意敌人 → 结算伤害 + 消失
+ *     · 飞出地图边缘 → 自动消失
+ *     · 超过存活上限 → 兜底消失（防极端情况）
  *
- * 【为什么改成"飞行的子弹"而不是即时命中（hitscan）】
- *   即时命中在画面上什么都没发生（原来只有一条 Debug.DrawLine，还只在 Scene 视图可见），
- *   玩家根本判断不出"炮塔到底有没有在打"。
- *   子弹是**看得见的因果链**：从炮塔飞出去 → 打到敌人 → 敌人闪白/消失。
- *   代价是伤害延后了一个飞行时间（约 0.1~0.3 秒），这在塔防里是正常观感。
+ * 【为什么不再追踪】
+ *   追踪子弹会让"瞄准"失去意义 —— 玩家怎么瞄都能中，鼠标操作就白设计了 ✗
+ *   自由飞行 + 手动开火 = 真正的"射击手感"，打空是玩家自己的责任 ✓
  *
- * 【为什么做成"追踪"而不是"朝开火瞬间的位置直线飞"】
- *   目标会移动，直线飞行容易打空，打空之后还得设计"子弹怎么办"。
- *   追踪（每帧朝目标当前位置修正方向）在 MVP 阶段最可靠。
- *   以后要做"预判提前量/散射/溅射"，改这个类的 Update 即可。
+ * 【为什么用"地图边界"判断而不是"飞出相机视野"】
+ *   相机视野会随拖动/缩放变化，同一颗子弹可能看起来"还在屏幕内"却已经飞远了。
+ *   地图边界是固定的事实，和玩法一致：子弹离开战场就该消失 ✓
  *
  * 【池化对象的三条铁律（本项目 §6.3）】
  *   1. 取出来必须先重置状态 —— 见 Launch()，所有字段都在这里重设；
- *   2. 用完必须还给池 —— 见 Release 调用点，绝不 Destroy；
- *   3. 回收后不要再碰它 —— 因为下一发可能立刻复用它，你手里的引用已经"不是你的了"。
+ *   2. 用完必须还给池 —— 绝不 Destroy；
+ *   3. 回收后不要再碰它 —— 下一发可能立刻复用它。
  * ===================================================================== */
 public class TurretProjectile : MonoBehaviour
 {
-    [SerializeField] float hitDistance = 0.25f; // 靠到这么近就算命中（避免在目标附近来回微调、永远判不到）
+    [Header("命中判定")]
+    // 靠到这么近就算命中（避免高速移动时"穿过去"检测不到）
+    // 【为什么按速度动态放大】子弹速度 9~20 时，一帧移动 0.15~0.33 单位，
+    //   固定的 0.25 半径在高速下会漏判（子弹从敌人一侧跳到另一侧）✗
+    //   所以实际判定半径 = max(hitDistance, speed * dt * 0.6)
+    [SerializeField] float hitDistance = 0.25f;
+    // 敌人碰撞半径（和蛇头撞敌人用的是同一个数量级）
+    [SerializeField] float enemyRadius = 0.35f;
 
-    EnemyAI target;     // 目标敌人（发射时由 TurretSystem 指定）
+    [Header("边界")]
+    // 子弹飞出这个范围就自动回收（世界单位，正方形半边长）
+    // 默认 30 = 地图 59 格的一半(29.5) + 一点余量，会由 TurretSystem 在发射时覆盖
+    [SerializeField] float mapHalfSize = 30f;
+
     int damage;         // 命中伤害
-    float speed;        // 飞行速度（世界单位/秒），由发射方给，方便不同炮塔用不同弹速
+    float speed;        // 飞行速度（世界单位/秒）
+    Vector3 dir;        // 飞行方向（XZ 平面单位向量）
     float life;         // 已经飞了多久
-    float maxLifetime;  // 存活上限：超时就回收，防止目标消失后子弹永远留在场上
+    float maxLifetime;  // 存活上限：超时兜底回收
 
     /// <summary>
     /// 发射：由 TurretSystem 在"从池里取出子弹"之后立刻调用。
-    /// 所有状态都在这里重置 —— 池化对象是复用的，任何残留状态都会变成
-    /// "刚发射子弹就自己飞回去了"这类诡异 bug（这正是 §6.3 说的"取出要重置状态"）。
+    /// 所有状态都在这里重置 —— 池化对象是复用的，任何残留状态都会变成诡异 bug。
     /// </summary>
-    public void Launch(EnemyAI target, int damage, float speed, float maxLifetime)
+    /// <param name="direction">飞行方向（XZ 平面，内部会 normalize）</param>
+    /// <param name="damage">命中伤害</param>
+    /// <param name="speed">飞行速度</param>
+    /// <param name="maxLifetime">最长存活时间（兜底）</param>
+    /// <param name="mapHalf">地图半边长，超出即回收</param>
+    public void Launch(Vector3 direction, int damage, float speed, float maxLifetime, float mapHalf)
     {
-        this.target = target;
         this.damage = damage;
         this.speed = speed;
         this.maxLifetime = maxLifetime;
+        this.mapHalfSize = mapHalf;
+
+        // Y 轴清零：子弹只在水平面飞，避免仰角导致"打不到地面的敌人"
+        dir = new Vector3(direction.x, 0f, direction.z);
+        dir = dir.sqrMagnitude > 0.000001f ? dir.normalized : Vector3.forward;
 
         life = 0f;
     }
 
     void Update()
     {
-        life += Time.deltaTime;
+        float dt = Time.deltaTime;
+        life += dt;
 
-        // 目标已经没了（被打死 / 被池回收 / 被销毁）或飞得太久：直接回收，不再结算伤害
-        if (target == null || target.IsDead || life >= maxLifetime)
+        // ---- ① 前进 ----
+        Vector3 delta = dir * (speed * dt);
+        transform.position += delta;
+
+        // 让子弹"躺着飞"（长轴沿飞行方向），视觉上像一颗流弹而不是飘着的方块
+        if (delta.sqrMagnitude > 0.000001f)
+            transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+
+        // ---- ② 边界回收：飞出地图就消失 ----
+        Vector3 p = transform.position;
+        if (Mathf.Abs(p.x) > mapHalfSize || Mathf.Abs(p.z) > mapHalfSize)
         {
             SimplePool.Release(gameObject);
             return;
         }
 
-        Vector3 targetPos = target.transform.position;
-
-        // MoveTowards：匀速朝目标逼近，单帧最多走 speed*dt，自动不会越过目标
-        transform.position = Vector3.MoveTowards(transform.position, targetPos, speed * Time.deltaTime);
-
-        // 命中判定：用"走完之后离目标还有多远"，比直接比较坐标相等更稳
-        if ((transform.position - targetPos).sqrMagnitude <= hitDistance * hitDistance)
+        // ---- ③ 超时兜底（正常情况走不到这里，防御性代码）----
+        if (life >= maxLifetime)
         {
-            bool killed = target.TakeDamage(damage); // 伤害在命中这一刻结算（不是开火那一刻）
-
-            // 命中音效；打死了就换成"死亡"音（两声叠着播会糊）
-            if (killed) AudioManager.Instance?.PlayEnemyDeath();
-            else AudioManager.Instance?.PlayHit();
-
             SimplePool.Release(gameObject);
+            return;
         }
+
+        // ---- ④ 命中判定 ----
+        // 【为什么判定半径要随速度放大】见 hitDistance 字段的注释。
+        //   高速子弹一帧走很远，固定半径会漏判。
+        float effective = Mathf.Max(hitDistance, speed * dt * 0.6f);
+        float reach = effective + enemyRadius;
+
+        EnemyAI hit = FindHitEnemy(p, reach);
+        if (hit == null) return;
+
+        bool killed = hit.TakeDamage(damage);
+
+        if (killed) AudioManager.Instance?.PlayEnemyDeath();
+        else AudioManager.Instance?.PlayHit();
+
+        SimplePool.Release(gameObject);
+    }
+
+    /// <summary>
+    /// 找出子弹当前位置附近最近的敌人。
+    ///
+    /// 【为什么取"最近"而不是"第一个命中"】
+    ///   子弹可能同时挨着两只敌人（挤在一起时），打最近的那只更符合直觉，
+    ///   也避免"总是打到列表里排在前面的那只"这种怪异行为 ✓
+    /// </summary>
+    static EnemyAI FindHitEnemy(Vector3 pos, float reach)
+    {
+        float sqr = reach * reach;
+        EnemyAI best = null;
+        float bestSqr = float.MaxValue;
+
+        var all = EnemyAI.Active;
+        for (int i = 0; i < all.Count; i++)
+        {
+            EnemyAI e = all[i];
+            if (e == null || e.IsDead) continue;
+
+            Vector3 ep = e.transform.position;
+            float dx = ep.x - pos.x;
+            float dz = ep.z - pos.z;
+            float d2 = dx * dx + dz * dz;
+
+            if (d2 > sqr) continue;
+            if (d2 >= bestSqr) continue;
+
+            bestSqr = d2;
+            best = e;
+        }
+        return best;
     }
 }
