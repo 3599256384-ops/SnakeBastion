@@ -47,11 +47,23 @@ public class LevelSelectUI : MonoBehaviour
     [SerializeField] Color lockedTitleColor = new Color(0.45f, 0.45f, 0.5f);
     [SerializeField] Color starColor = new Color(1f, 0.85f, 0.3f);
 
+    [Header("玩法介绍")]
+    // 说明面板：留空会自动找场景里的 HowToPlayPanel
+    [SerializeField] HowToPlayPanel howToPlay;
+    // 【为什么按钮由本脚本创建而不是在场景里手摆】
+    //   选关卡片的布局是程序化生成的（3 列居中），
+    //   按钮的位置要和卡片网格对齐才好看 —— 手摆在 1920 分辨率上对齐，
+    //   换分辨率就跑偏了。代码里按卡片网格的位置算，自动跟着走 ✓
+    [SerializeField] Vector2 helpButtonSize = new Vector2(240f, 64f);
+    [SerializeField] float helpButtonGap = 40f;   // 和卡片网格底部的间距
+
     // 运行时
     readonly List<GameObject> cards = new List<GameObject>();
 
     void Start()
     {
+        if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
+
         BuildUI();
         RefreshCards();
     }
@@ -65,11 +77,12 @@ public class LevelSelectUI : MonoBehaviour
         //   本组件挂在 Canvas 上，这句会把 Canvas 下**所有**子物体删光 ——
         //   包括主菜单标题 SNAKE_TITLE ✗
         //   表现就是"Play 前标题在、Play 后消失"。
-        //   正确做法：只删名字以 Card_ 开头的自己人 ✓
+        //   正确做法：只删名字以 Card_ 开头、以及玩法介绍按钮 的自己人 ✓
         for (int i = transform.childCount - 1; i >= 0; i--)
         {
             Transform child = transform.GetChild(i);
-            if (child != null && child.name.StartsWith("Card_"))
+            if (child == null) continue;
+            if (child.name.StartsWith("Card_") || child.name == "HowToPlayButton")
                 Destroy(child.gameObject);
         }
         cards.Clear();
@@ -119,6 +132,62 @@ public class LevelSelectUI : MonoBehaviour
 
             cards.Add(cardGO);
         }
+
+        // ===== 【玩法介绍按钮】放在卡片网格正下方 =====
+        // 【为什么位置要按 totalH 算而不是写死坐标】
+        //   卡片网格是居中排的，行数变化时底部位置也跟着变。
+        //   用 totalH 算出来，按钮永远贴着网格下方，不会飘 ✓
+        BuildHelpButton(totalH);
+    }
+
+    void BuildHelpButton(float gridTotalH)
+    {
+        var go = new GameObject("HowToPlayButton", typeof(RectTransform));
+        go.transform.SetParent(transform, false);
+
+        Transform title = transform.Find("SNAKE_TITLE");
+        if (title != null) go.transform.SetSiblingIndex(title.GetSiblingIndex());
+
+        var rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.sizeDelta = helpButtonSize;
+
+        // 网格底部 = -totalH/2，再往下留 helpButtonGap
+        float y = -gridTotalH * 0.5f - helpButtonGap - helpButtonSize.y * 0.5f;
+        rt.anchoredPosition = new Vector2(0f, y);
+
+        var img = go.AddComponent<Image>();
+        img.sprite = UIHelpers.RoundSpriteLarge();
+        img.type = Image.Type.Sliced;
+        img.color = new Color(0.18f, 0.28f, 0.40f, 0.95f);
+
+        var btn = go.AddComponent<Button>();
+        btn.targetGraphic = img;
+        btn.onClick.AddListener(() =>
+        {
+            if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
+            if (howToPlay != null) howToPlay.Show();
+            else Debug.LogWarning("【选关】场景里没有 HowToPlayPanel，无法显示玩法介绍。");
+        });
+
+        // 按钮文字
+        var txtGO = new GameObject("Label", typeof(RectTransform));
+        txtGO.transform.SetParent(go.transform, false);
+        var tRt = txtGO.GetComponent<RectTransform>();
+        tRt.anchorMin = Vector2.zero;
+        tRt.anchorMax = Vector2.one;
+        tRt.offsetMin = Vector2.zero;
+        tRt.offsetMax = Vector2.zero;
+
+        var t = txtGO.AddComponent<Text>();
+        t.font = UIHelpers.CJKFont();
+        t.fontSize = 26;
+        t.fontStyle = FontStyle.Bold;
+        t.color = new Color(0.85f, 0.92f, 1f);
+        t.alignment = TextAnchor.MiddleCenter;
+        t.text = "玩 法 介 绍";
+        t.raycastTarget = false;   // 让点击穿透到按钮本身
     }
 
     /// <summary>

@@ -92,11 +92,24 @@ public class CoreHealthBarUI : MonoBehaviour
 
     void Update()
     {
+        // ===== 【用 CanvasGroup.alpha 隐藏，绝不用 SetActive(false)】=====
+        // 【踩过的坑：打包后血条不见了】
+        //   旧代码在 Update 里写 gameObject.SetActive(false) 来隐藏血条。
+        //   但**对象一旦 SetActive(false)，Unity 就再也不调它的 Update 了** ——
+        //   于是它永远不会再把自己显示回来，血条就永久消失了 ✗
+        //
+        //   【为什么编辑器里没暴露、打包后才出现】
+        //   编辑器里第一帧 core / worldCamera 通常已经就绪，走不到隐藏分支；
+        //   打包版启动顺序更紧，第一帧它们是 null（或相机还没被标记 MainCamera），
+        //   于是第一次 Update 就隐藏了自己 → 之后再也不执行 ✓ 解释得通。
+        //
+        //   【修法】改 CanvasGroup.alpha：0 = 看不见但**仍在跑 Update**，
+        //   条件恢复后能自己显示回来 ✓
+        SetVisible(core != null && grid != null && worldCamera != null &&
+                   !core.IsDead);
+
         if (core == null || grid == null || worldCamera == null || core.IsDead)
-        {
-            gameObject.SetActive(false);
             return;
-        }
 
         // 核心格心世界坐标 → 屏幕坐标
         Vector3 world = grid.GridToWorld(core.ResolveCoreGrid());
@@ -106,7 +119,7 @@ public class CoreHealthBarUI : MonoBehaviour
         // 在相机背后（sp.z < 0）时 WorldToScreenPoint 给镜像坐标，必须隐藏
         if (sp.z < 0f)
         {
-            gameObject.SetActive(false);
+            SetVisible(false);
             return;
         }
 
@@ -122,11 +135,11 @@ public class CoreHealthBarUI : MonoBehaviour
         if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
                 canvasRt, screenPoint, null, out Vector2 localPoint))
         {
-            gameObject.SetActive(false);
+            SetVisible(false);
             return;
         }
 
-        gameObject.SetActive(true);
+        SetVisible(true);
         self.anchoredPosition = localPoint;
 
         float ratio = Mathf.Clamp01((float)core.CurrentHp / Mathf.Max(1, core.MaxHp));
@@ -138,6 +151,25 @@ public class CoreHealthBarUI : MonoBehaviour
         else if (core.IsRegenerating) valueText.color = new Color(0.5f, 1f, 0.7f, 1f);
         else valueText.color = Color.white;
     }
+
+    /// <summary>
+    /// 显示/隐藏血条（用 CanvasGroup.alpha，保证 Update 继续执行）。
+    /// 【为什么不直接 SetActive】见 Update 开头的注释：那会让 Update 永久停止 ✗
+    /// </summary>
+    void SetVisible(bool visible)
+    {
+        if (group == null)
+        {
+            group = GetComponent<CanvasGroup>();
+            if (group == null) group = gameObject.AddComponent<CanvasGroup>();
+        }
+
+        group.alpha = visible ? 1f : 0f;
+        // 关掉后不要让半透明的空节点挡住鼠标（虽然血条本来也不接收点击，保险起见）
+        group.blocksRaycasts = visible;
+    }
+
+    CanvasGroup group;
 
     static Color BarColor(float ratio)
     {

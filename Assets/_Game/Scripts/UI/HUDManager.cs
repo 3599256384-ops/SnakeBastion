@@ -58,6 +58,14 @@ public class HUDManager : MonoBehaviour
 
     // —— 结算状态 ——
     bool endShown;            // 是否已经进入“结算”状态（只进入一次，用来冻结时间）
+
+    /// <summary>
+    /// 结算界面是否正在显示。
+    /// 【给 PauseMenu 用】游戏中按 Esc 暂停，但结算后 Esc 应该归 HUDManager 管（回主菜单）。
+    /// 两者都监听 Esc，必须有个明确的"谁生效"判据 —— 就是这里 ✓
+    /// </summary>
+    public bool IsEndScreenShowing => endShown;
+
     GUIStyle endTitleStyle;   // 结算大标题样式（懒加载，随分辨率重建）
     GUIStyle endSubStyle;     // 结算副标题样式
     float endStyleScale = -1f;// 上面两个样式是按哪个缩放系数建的
@@ -92,6 +100,9 @@ public class HUDManager : MonoBehaviour
 
         // 只有结算之后 R 才有效：避免玩家打得好好的手滑按到 R 直接重开
         if (endShown && Input.GetKeyDown(KeyCode.R)) RestartGame();
+        // 【回主菜单】按 Esc 或 M 都能回，符合"退出当前对局"的直觉
+        if (endShown && (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.M)))
+            BackToMenu();
     }
 
     void OnGUI()
@@ -138,6 +149,19 @@ public class HUDManager : MonoBehaviour
 
         bool victory = IsVictoryNow;
 
+        // ===== 【通关后解锁下一关】（玩家要求：关卡进度要能推进）=====
+        // 【为什么放在这里】这是"游戏确实赢了"的唯一判定点：
+        //   · IsGameOver 已确认（核心活着 且 波次全清）
+        //   · 只执行一次（endShown 已经置 true）
+        // 【为什么用 WaveManager.AppliedLevel 而不是 GameProgress.CurrentLevel】
+        //   前者是"本局真正玩的那一关"，后者是"玩家在选关界面点的"。
+        //   如果中途有切换/兜底逻辑，两者可能不同 —— 记录实际玩过的那关才准确 ✓
+        if (victory && waveManager != null && waveManager.AppliedLevel != null)
+        {
+            GameProgress.MarkCleared(waveManager.AppliedLevel);
+            Debug.Log($"【进度】已通关「{waveManager.AppliedLevel.levelName}」，下一关已解锁。");
+        }
+
         // 结算音效：必须在 timeScale=0 **之前**播，否则 AudioManager 里用 unscaledTime 无妨，
         // 但我们的"节流"逻辑用的是 unscaledTime，本来就不受影响 —— 放这里只是为了语义清晰。
         if (victory) AudioManager.Instance?.PlayVictory();
@@ -171,6 +195,32 @@ public class HUDManager : MonoBehaviour
         }
 
         SceneManager.LoadScene(index);
+    }
+
+    /// <summary>
+    /// 回主菜单：加载 MainMenu 场景。
+    ///
+    /// 【为什么要这个功能】原来结算界面只有"按 R 重新开始"，
+    ///   玩家赢了之后只能重玩同一关，没法去选下一关 —— 关卡进度就卡死了 ✗
+    ///
+    /// 【为什么不用 SceneManager.LoadScene("MainMenu") 直接传名字】
+    ///   名字拼错时 LoadScene 会抛异常、且什么都不发生。
+    ///   先用 CanStreamedLevelBeLoaded 检查，能给出人能看懂的提示 ✓
+    /// </summary>
+    void BackToMenu()
+    {
+        Time.timeScale = 1f;   // 先恢复时间，否则主菜单加载出来仍然是冻结的
+
+        const string menuScene = "MainMenu";
+
+        if (Application.CanStreamedLevelBeLoaded(menuScene))
+        {
+            SceneManager.LoadScene(menuScene);
+            return;
+        }
+
+        Debug.LogWarning($"HUDManager：场景「{menuScene}」不在 Build Settings 里，无法返回主菜单。" +
+                         "请用 File → Build Settings → Add Open Scenes 添加 MainMenu。");
     }
 
     /// <summary>画结算界面：全屏半透明黑幕 + 居中大标题 + 波次小结 + 重开提示。</summary>
@@ -207,7 +257,9 @@ public class HUDManager : MonoBehaviour
             y += subH;
         }
 
-        GUI.Label(new Rect(0f, y, Screen.width, subH), "<b>按 R 重新开始</b>", endSubStyle);
+        // 【两个选项都给】R 重玩同一关、Esc/M 回主菜单选下一关。
+        //   通关的玩家更想去打下一关，所以两个都要 ✓
+        GUI.Label(new Rect(0f, y, Screen.width, subH), "<b>按 R 重新开始　|　按 Esc 返回主菜单</b>", endSubStyle);
     }
 
     /// <summary>懒加载结算用的两个字体样式（随分辨率重建，和 labelStyle 同一套思路）。</summary>

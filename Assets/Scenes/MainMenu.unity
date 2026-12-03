@@ -218,6 +218,7 @@ RectTransform:
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 919629400}
+  - {fileID: 1429915319}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0, y: 0}
@@ -251,6 +252,9 @@ MonoBehaviour:
   titleColor: {r: 0.96, g: 0.96, b: 0.96, a: 1}
   lockedTitleColor: {r: 0.45, g: 0.45, b: 0.5, a: 1}
   starColor: {r: 1, g: 0.85, b: 0.3, a: 1}
+  howToPlay: {fileID: 0}
+  helpButtonSize: {x: 240, y: 64}
+  helpButtonGap: 40
 --- !u!1 &315593813
 GameObject:
   m_ObjectHideFlags: 0
@@ -812,6 +816,63 @@ CanvasRenderer:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1425101488}
   m_CullTransparentMesh: 1
+--- !u!1 &1429915318
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1429915319}
+  - component: {fileID: 1429915320}
+  m_Layer: 0
+  m_Name: HowToPlay
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!224 &1429915319
+RectTransform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1429915318}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 9312939}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+  m_AnchorMin: {x: 0, y: 0}
+  m_AnchorMax: {x: 1, y: 1}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 0, y: 0}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!114 &1429915320
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1429915318}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: eb0edd4f7b5140a42bd083e0b1994354, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  panelSize: {x: 980, y: 720}
+  titleFontSize: 52
+  bodyFontSize: 24
+  lineSpacing: 10
+  panelColor: {r: 0.06, g: 0.09, b: 0.13, a: 0.96}
+  titleColor: {r: 0.75, g: 0.85, b: 1, a: 1}
+  bodyColor: {r: 0.88, g: 0.9, b: 0.94, a: 1}
+  keyColor: {r: 1, g: 0.82, b: 0.42, a: 1}
+  showOnStart: 0
 --- !u!1 &2031575496
 GameObject:
   m_ObjectHideFlags: 0
