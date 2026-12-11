@@ -6,12 +6,16 @@ using UnityEditor.SceneManagement;
 /* =====================================================================
  * 玩法介绍接线 HowToPlaySetup（编辑器专用）
  * ---------------------------------------------------------------------
- * 在 MainMenu 场景里创建 HowToPlay 物体并挂上 HowToPlayPanel。
+ * 在当前打开的场景里创建 HowToPlay 物体并挂上 HowToPlayPanel。
+ *
+ * 【为什么 MainMenu 和 Main 两个场景都要】
+ *   · MainMenu：主菜单里的「玩法介绍」按钮
+ *   · Main：暂停菜单里的「玩法介绍」按钮（玩家游戏中途想查操作）
+ *   同一个脚本、同一个物体名，哪个场景打开就加到哪个场景 ✓
  * ===================================================================== */
 public static class HowToPlaySetup
 {
     const string MenuRoot = "SnakeBastion/";
-    const string SceneName = "MainMenu";
     const string HostName = "HowToPlay";
 
     [MenuItem(MenuRoot + "54. 生成玩法介绍面板", false, 54)]
@@ -24,11 +28,6 @@ public static class HowToPlaySetup
         }
 
         string active = SceneManager.GetActiveScene().name;
-        if (active != SceneName)
-        {
-            Debug.LogError($"【玩法介绍】当前场景是「{active}」，请先打开 {SceneName}。");
-            return;
-        }
 
         Canvas canvas = Object.FindObjectOfType<Canvas>();
         if (canvas == null)
@@ -69,9 +68,10 @@ public static class HowToPlaySetup
 
         Debug.Log("【玩法介绍】完成 ✓\n" +
                   $"  · 在 Canvas 下创建了「{HostName}」，挂在最上层\n" +
-                  "  · 内容包含：目标 / 操控 / 冲刺 / 驻守 / 鼠标瞄准 / 能量 / 造炮塔 / 小提示\n" +
+                  "  · 内容包含：目标 / 操控 / 冲刺 / 驻守 / 鼠标瞄准 / 能量 / 空格生长 / 造炮塔 / 小提示\n" +
                   "  · 默认隐藏；点「玩法介绍」按钮或代码调 Show() 显示\n" +
                   "  · 显示时点黑幕任意处、点右上角 ×、或按 Esc 都能关闭\n" +
-                  "⚠️ 记得 Ctrl+S 保存 MainMenu 场景！");
+                  $"  · 当前场景：{active}\n" +
+                  "⚠️ 记得 Ctrl+S 保存场景！");
     }
 }

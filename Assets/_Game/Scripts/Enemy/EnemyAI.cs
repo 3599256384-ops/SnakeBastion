@@ -455,6 +455,19 @@ public class EnemyAI : MonoBehaviour
 
         if (dead || core.IsDead) return; // 已死或核心已毁：不再行动
 
+        // 【击飞保护期递减】放在最前面：无论当前是什么状态都要走时间，
+        //   否则"刚被击飞完"的那段时间永远不会结束，敌人就再也推不动了 ✗
+        if (knockbackImmuneTimer > 0f) knockbackImmuneTimer -= Time.deltaTime;
+
+        // 【击飞优先】被甩尾打飞的敌人：只做位移动画，不执行任何 AI 行为
+        //   （否则会出现"一边被推飞、一边照常往前走"的诡异表现 ✗）
+        if (knockbackTimer > 0f)
+        {
+            TickKnockback();
+            UpdateAnimation();
+            return;
+        }
+
         // 按当前状态执行对应逻辑（switch 把不同状态分发到不同方法）
         switch (state)
         {
@@ -1136,6 +1149,76 @@ public class EnemyAI : MonoBehaviour
         return false;
     }
 
+    // ===== 【击飞】（甩尾技能用）=====
+    // 【为什么不用物理力】本项目不用物理碰撞（AGENTS.md 约定），
+    //   所以这里用"插值移动"：记下起点/终点，在 knockbackTimer 内插值走完 ✓
+    // 【为什么要打断当前 AI 状态】被击飞的敌人不应该同时还在走路/啃蛇，
+    //   否则会出现"一边被推飞一边照常前进"的诡异表现 ✗
+    float knockbackTimer;        // >0 表示正在被击飞
+    float knockbackTotal;
+    Vector3 knockbackFrom;
+    Vector3 knockbackTo;
+    // 【击飞保护期】击飞结束后的一小段时间内不再接受新的击飞。
+    //   为什么需要：甩尾技能会连续扫 4 下，同一只敌人可能每一下都在扇形里 ——
+    //   没有保护期的话它会被连续推 4 次（每次都是从当前位置再推 2.2 米），
+    //   视觉上就是"瞬移飞出地图"，而且伤害也白叠 ✗
+    //   有了保护期：一次甩尾里同一只敌人只会被击飞一次，后面的扫击只造成伤害 ✓
+    float knockbackImmuneTimer;
+    const float KnockbackImmuneDuration = 0.6f;
+
+    /// <summary>是否正在被击飞（期间不执行 AI 移动）。</summary>
+    public bool IsKnockedBack => knockbackTimer > 0f;
+
+    /// <summary>是否处于击飞保护期（正在被击飞、或刚被击飞完）。</summary>
+    public bool IsKnockbackImmune => knockbackTimer > 0f || knockbackImmuneTimer > 0f;
+
+    /// <summary>
+    /// 击飞：把敌人从当前位置沿 direction 推开 distance 米，用时 duration 秒。
+    /// direction 只需 XZ 方向（内部会归一化并清零 y）。
+    /// 处于保护期时直接忽略（见 knockbackImmuneTimer 的注释）。
+    /// </summary>
+    public void ApplyKnockback(Vector3 direction, float distance, float duration)
+    {
+        if (dead) return;
+        if (IsKnockbackImmune) return;   // 保护期内不再被击飞
+
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.000001f) return;
+
+        Vector3 dir = direction.normalized;
+
+        knockbackFrom = transform.position;
+        knockbackTo = knockbackFrom + dir * Mathf.Max(0f, distance);
+        knockbackTotal = Mathf.Max(0.01f, duration);
+        knockbackTimer = knockbackTotal;
+        knockbackImmuneTimer = KnockbackImmuneDuration;
+
+        // 打断当前行为：清掉移动目标，等击飞结束后重新决策路线
+        moveTarget = null;
+        state = State.Waiting;
+        repathTimer = 0f;
+    }
+
+    /// <summary>推进击飞插值（在 Update 里最先执行，优先于 AI 状态）。</summary>
+    void TickKnockback()
+    {
+        knockbackTimer -= Time.deltaTime;
+
+        float p = 1f - Mathf.Clamp01(knockbackTimer / knockbackTotal);
+        // 缓出曲线：一开始快、最后慢，像被撞飞后减速停下
+        float eased = 1f - (1f - p) * (1f - p);
+
+        transform.position = Vector3.Lerp(knockbackFrom, knockbackTo, eased);
+
+        if (knockbackTimer <= 0f)
+        {
+            knockbackTimer = 0f;
+            // 击飞结束后把逻辑格对齐到最近的格子，避免 AI 寻路基于旧格子出错。
+            // 注意 WorldToGrid 是实例方法（依赖 width/height/cellSize），所以走 grid 引用 ✓
+            if (grid != null) currentGrid = grid.WorldToGrid(transform.position);
+        }
+    }
+
     /// <summary>
     /// 缓存所有渲染器 + 各自的原始材质，供闪红时临时替换 / 闪完还原。
     ///
@@ -1161,6 +1244,21 @@ public class EnemyAI : MonoBehaviour
     /// 【为什么用 Unlit】不需要光照就能亮，任何视角下都醒目；而且不会因为场景太暗而看不见。
     /// 【为什么是 static】一波 8 只敌人同时挨打，各建一份材质纯属浪费；
     ///   颜色通过 hitFlashColor 在每次闪红时同步（颜色相同，共享没有副作用）。
+    ///
+    /// 【踩过的坑：打包后一枪秒杀敌人】
+    ///   旧代码直接 new Material(sh)，而 Shader.Find 在**打包版可能全部返回 null**：
+    ///   Unity 打包时会剔除"没有被任何材质引用的 shader"，
+    ///   而这三个 shader（URP/Unlit、Unlit/Color、Standard）恰好没有任何材质用到 ✗
+    ///   → new Material(null) 抛 ArgumentNullException
+    ///   → 这个异常发生在 TakeDamage() 内部，导致它**没返回**，
+    ///     于是 TurretProjectile.Update() 里"命中后 SimplePool.Release"那行也不执行
+    ///   → 子弹留在敌人身上，下一帧又判一次命中、又扣一次血
+    ///   → 8 帧（约 0.13 秒）内同一颗子弹把 8 血打光 → 玩家看到的就是"一枪死" ✗
+    ///
+    /// 【修法】
+    ///   ① shader 全部找不到时**返回 null**，让调用方跳过闪红（表现缺失好过崩溃）
+    ///   ② 用 try/catch 兜住创建失败
+    ///   ③ 真正让"不再秒杀"的是修复 TurretProjectile 的回收（见那个文件的 finally）✓
     /// </summary>
     static Material GetFlashMaterial(Color color)
     {
@@ -1168,15 +1266,32 @@ public class EnemyAI : MonoBehaviour
         {
             Shader sh = Shader.Find("Universal Render Pipeline/Unlit");
             if (sh == null) sh = Shader.Find("Unlit/Color");
+            if (sh == null) sh = Shader.Find("Sprite/Default");
             if (sh == null) sh = Shader.Find("Standard");
 
-            flashMaterial = new Material(sh) { name = "EnemyHitFlash" };
+            // 【关键】找不到就返回 null，绝不 new Material(null)
+            if (sh == null)
+            {
+                Debug.LogWarning("【敌人】打包版里找不到可用的闪红 shader，受击闪红将失效（不影响伤害结算）。" +
+                                 "如需恢复，请把该 shader 加进 Project Settings → Graphics → Always Included Shaders。");
+                return null;
+            }
+
+            try
+            {
+                flashMaterial = new Material(sh) { name = "EnemyHitFlash" };
+            }
+            catch (System.Exception ex)
+            {
+                Debug.LogWarning($"【敌人】创建闪红材质失败：{ex.Message}");
+                return null;
+            }
         }
 
         // 三个常见颜色属性都设一遍，兼容不同 shader
-        flashMaterial.SetColor("_BaseColor", color);
-        flashMaterial.SetColor("_Color", color);
-        flashMaterial.SetColor("baseColorFactor", color);
+        if (flashMaterial.HasProperty("_BaseColor")) flashMaterial.SetColor("_BaseColor", color);
+        if (flashMaterial.HasProperty("_Color")) flashMaterial.SetColor("_Color", color);
+        if (flashMaterial.HasProperty("baseColorFactor")) flashMaterial.SetColor("baseColorFactor", color);
 
         return flashMaterial;
     }
@@ -1197,9 +1312,13 @@ public class EnemyAI : MonoBehaviour
         if (flashOriginalMats == null) CacheFlashRenderers();
         if (flashRenderers == null || flashRenderers.Length == 0) return;
 
-        hitFlashTimer = hitFlashDuration;
-
         Material flash = GetFlashMaterial(hitFlashColor);
+        // 【关键】打包版可能拿不到 shader → flash 为 null。
+        //   此时直接跳过闪红（纯粹是表现缺失），绝不能让它往下走
+        //    —— 那会把 null 塞进 sharedMaterials，引发别的异常 ✗
+        if (flash == null) return;
+
+        hitFlashTimer = hitFlashDuration;
 
         for (int i = 0; i < flashRenderers.Length; i++)
         {

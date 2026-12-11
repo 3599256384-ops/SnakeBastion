@@ -41,6 +41,10 @@ public class SnakeController : MonoBehaviour
     [SerializeField] GameObject nodePrefab;     // 【旧】方块节点预制体；useModelNodes = false 时使用
     [SerializeField] Transform bodyRoot;        // 所有蛇节点的父物体，用于层级整理；留空脚本会自动建一个
     [SerializeField] EnergyManager energy;      // 能量账本：生长要从这里扣能量。留空则在 Start 自动在场景里找一个（见 Start）
+    // 【甩尾技能】只用于读取"当前扫摆偏航角"，把视觉表现叠加到蛇身模型上。
+    //   技能本身的逻辑（扣能量、判定、伤害、击飞）全在 TailWhipSkill 里 ✓
+    //   留空自动找；找不到也不影响蛇的正常移动（技能只是不可用）。
+    [SerializeField] TailWhipSkill tailWhip;
 
     [Header("机械蛇模型（平口切分段）")]
     // 【为什么要三个预制体】蛇头/身/尾造型不同，而生长逻辑里
@@ -463,6 +467,9 @@ public class SnakeController : MonoBehaviour
             Debug.LogWarning("SnakeController：场景里没找到 EnergyManager，Space 生长不可用（请给 energy 字段接线）。");
         }
 
+        // 甩尾技能：找不到就说明场景没挂这个组件，技能不可用但蛇照常能动 ✓
+        if (tailWhip == null) tailWhip = FindObjectOfType<TailWhipSkill>();
+
         InitSnake();
     }
 
@@ -828,7 +835,11 @@ public class SnakeController : MonoBehaviour
         // 【后退优先级更高】knockbackRemaining > 0 时禁止前进，
         //   否则撞地形时眩晕(0.2s) 比后退(0.25s) 先结束，会出现"同时前进+后退"互相抵消 ✗
         bool inputActive = (gameStarted || !waitForFirstInput) && !stationary;
-        bool canMove = inputActive && !IsStunned && knockbackRemaining <= 0f;
+        // 【甩尾期间原地不动】甩尾是"站定甩身体"的技能，边跑边甩会很怪，
+        //   而且扇形判定以蛇头为圆心 —— 蛇头乱跑会让判定区域跟着漂移 ✗
+        //   注意只禁"前进"，转向仍然允许（和眩晕的处理一致，操作手感更好）
+        bool whipping = tailWhip != null && tailWhip.IsWhipActive;
+        bool canMove = inputActive && !IsStunned && knockbackRemaining <= 0f && !whipping;
 
         if (moveDirSmooth.sqrMagnitude < 0.0001f) moveDirSmooth = Vector3.forward;
 
@@ -1324,7 +1335,15 @@ public class SnakeController : MonoBehaviour
             SnakeNode node = nodes[i];
             if (node.view == null) continue;
 
-            node.view.transform.position = node.viewWorldPos;
+            // ===== 【甩尾：整条身体绕蛇头弯成弧】=====
+            // 【上一版错在哪】给每个节点的 rotation 叠加偏航角 —— 位置完全没动，
+            //   结果每节都在原地扭一下 → 手风琴/锯齿状，非常丑 ✗
+            // 【正确做法】改**位置**：把每个节点绕蛇头旋转一个角度，
+            //   角度从蛇头到蛇尾**递增**（头 0°、尾最大），整条身体就弯成一条弧。
+            //   位置弯了之后，"中心差分算朝向"会自动给出正确的弯曲朝向 ✓
+            //   —— 这和"蛇转弯"时身体自然弯曲是同一个道理。
+            // 具体公式统一在 DisplayPosOf 里，这里直接取（朝向和关节也用同一个函数）✓
+            node.view.transform.position = DisplayPosOf(i);
 
             // ---- 统一缩放：生长动画 × 血量健康度 ----
             //   【为什么合并成一个计算】以前生长动画单独写 localScale；
@@ -1370,20 +1389,26 @@ public class SnakeController : MonoBehaviour
             // 【朝向：恢复到你调好 yaw=180/180 时用的中心差分算法】
             //   我这几轮把它改成单侧差分后，虽然 yaw 值没动，方向却变了 → 头尾朝向错乱。
             //   既然你说"朝向已经调好了"，这里就恢复原算法，保持那两个值不变 ✓
+            //
+            // 【甩尾时必须用"弯曲后的位置"算朝向】
+            //   原来这里读 node.viewWorldPos（未弯曲的逻辑位置），
+            //   而甩尾改的是 transform.position（弯曲后的显示位置）——
+            //   两者不一致 → 身体弯了但每节朝向还是直的 → 看起来像"错位的直棍" ✗
+            //   所以统一用一个辅助函数取"显示位置"：技能期间返回弯曲后的位置 ✓
             Vector3 dir;
             if (i == 0)
             {
                 dir = (nodes.Count > 1)
-                    ? nodes[0].viewWorldPos - nodes[1].viewWorldPos
+                    ? DisplayPosOf(0) - DisplayPosOf(1)
                     : moveDirSmooth;
             }
             else if (i == nodes.Count - 1)
             {
-                dir = nodes[i - 1].viewWorldPos - nodes[i].viewWorldPos;   // 尾：朝前一节
+                dir = DisplayPosOf(i - 1) - DisplayPosOf(i);   // 尾：朝前一节
             }
             else
             {
-                dir = nodes[i - 1].viewWorldPos - nodes[i + 1].viewWorldPos; // 中段：中心差分
+                dir = DisplayPosOf(i - 1) - DisplayPosOf(i + 1); // 中段：中心差分
             }
 
             dir.y = 0f;
@@ -1412,20 +1437,29 @@ public class SnakeController : MonoBehaviour
                 node.view.transform.rotation *= Quaternion.Euler(0f, wobble, 0f);
             }
 
+            // ---- 【甩尾的旋转已在上方"位置"里处理，这里不再叠加 rotation】----
+            // 【为什么】上一版在这里给每节 rotation 加偏航角，位置没动 →
+            //   每节原地扭一下，变成锯齿状 ✗
+            //   现在改成"把位置绕蛇头转成弧"，朝向由下面的中心差分自动算出 ✓
+            //   这样整条身体是**一条连续的弧**，和蛇转弯时的弯曲完全一样。
+
             // ---- 关节：本节(i) 与 下一节(i+1) 之间 ----
             // 【语义】joints[i] 连接节点 i 和 i+1，所以只有 i < Count-1 才有。
             //   这样 joints[0] 就是"蛇头与第一节"之间的关节 ✓（上一版缺的就是这个）
             if (i < nodes.Count - 1 && i < joints.Count && joints[i] != null)
             {
-                Vector3 next = nodes[i + 1].viewWorldPos;
-                Vector3 mid = (node.viewWorldPos + next) * 0.5f;
+                // 【关节也必须用"显示位置"】否则蛇身弯成弧、关节却按直的逻辑位置摆放
+                //   → 关节会和身体脱节，出现"管道飘在旁边" ✗
+                Vector3 cur = DisplayPosOf(i);
+                Vector3 next = DisplayPosOf(i + 1);
+                Vector3 mid = (cur + next) * 0.5f;
                 mid.y = jointHeight;   // 统一高度：美术调好的 0.13
 
                 Transform jointTf = joints[i].transform;
                 jointTf.position = mid;
 
                 // 朝向：沿"本节 → 下一节"的连线，让管道顺着身体走向
-                Vector3 jd = next - node.viewWorldPos;
+                Vector3 jd = next - cur;
                 jd.y = 0f;
                 if (jd.sqrMagnitude > 0.000001f)
                 {
@@ -1490,6 +1524,42 @@ public class SnakeController : MonoBehaviour
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 取第 index 节"实际显示位置"。
+    ///
+    /// 【为什么需要这个函数】
+    ///   平时显示位置 == 逻辑位置（node.viewWorldPos）。
+    ///   但**甩尾技能期间**，整条身体被"绕蛇头旋转"弯成了弧，
+    ///   显示位置就不再等于逻辑位置了。
+    ///
+    ///   而"朝向"和"关节位置"都必须基于**显示位置**计算：
+    ///     · 朝向用逻辑位置 → 身体弯了但每节还是直的 → 像错位的直棍 ✗
+    ///     · 关节用逻辑位置 → 关节飘在身体外面 ✗
+    ///   所以统一走这个函数，保证三处（位置/朝向/关节）用的是同一套坐标 ✓
+    ///
+    /// 【旋转公式】把第 i 节绕蛇头转 (i × perNode) 度：
+    ///   角度沿身体线性递增 → 整条身体弯成一条平滑的弧，
+    ///   和"蛇转弯"时身体自然弯曲的形状完全一样 ✓
+    /// </summary>
+    Vector3 DisplayPosOf(int index)
+    {
+        if (index < 0 || index >= nodes.Count) return Vector3.zero;
+
+        Vector3 pos = nodes[index].viewWorldPos;
+
+        // 不在甩尾状态：显示位置就是逻辑位置（零开销快速返回）
+        if (tailWhip == null || !tailWhip.IsWhipActive) return pos;
+        if (nodes.Count == 0) return pos;
+
+        Vector3 pivot = nodes[0].viewWorldPos;   // 绕蛇头转
+        float angle = tailWhip.CurrentYawOffset * index;
+        if (Mathf.Abs(angle) < 0.001f) return pos;
+
+        Vector3 offset = pos - pivot;
+        offset = Quaternion.Euler(0f, angle, 0f) * offset;   // 俯视平面内弯曲
+        return pivot + offset;
     }
 
     /// <summary>
@@ -2354,6 +2424,31 @@ public class SnakeController : MonoBehaviour
     /// 蛇身结构的修改必须走 DoMove / BreakAt，避免别的系统从外部改坏蛇。
     /// </summary>
     public IReadOnlyList<SnakeNode> Nodes => nodes;
+
+    /// <summary>
+    /// 蛇身总长度（世界单位）：节数 × 节距。
+    /// 【给甩尾技能用】甩尾是靠"身体扫过去"，蛇越长能扫到的范围越大，
+    ///   所以技能的扇形半径应该跟着这个值走，而不是写死一个数字 ✓
+    /// </summary>
+    public float BodyLengthWorld => Mathf.Max(0, nodes.Count - 1) * Mathf.Max(0.05f, bodySpacing);
+
+    /// <summary>
+    /// 蛇尾的世界位置（显示位置，含甩尾弯曲）。
+    /// 【给甩尾技能用】判断"身体朝哪边扫"要用"头 → 尾"的方向，
+    ///   而不是"前进方向"——身体在蛇头**后面**，用前进方向会把判定打到前方去 ✗
+    /// </summary>
+    public Vector3 TailDisplayWorldPos =>
+        nodes.Count > 0 ? DisplayPosOf(nodes.Count - 1) : HeadViewWorldPos;
+
+    /// <summary>身体每节的间距（世界单位）。甩尾技能用它算"判定半径下限"。</summary>
+    public float BodySpacing => Mathf.Max(0.05f, bodySpacing);
+
+    /// <summary>
+    /// 取第 index 节的**显示位置**（含甩尾弯曲）。
+    /// 【给甩尾技能用】判定要"以视觉为准"，所以必须用弯曲后的位置，
+    ///   用逻辑位置会导致"身体弯了、判定还在直线上" ✗
+    /// </summary>
+    public Vector3 NodeDisplayWorldPos(int index) => DisplayPosOf(index);
 
     /// <summary>
     /// 取第 index 个节点对应炮台模型的**世界位置**（枪口位置）；没有炮台则返回节点自身位置。

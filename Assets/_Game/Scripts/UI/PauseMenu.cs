@@ -33,14 +33,16 @@ public class PauseMenu : MonoBehaviour
     [SerializeField] Color buttonHoverColor = new Color(0.28f, 0.42f, 0.58f, 1f);
 
     [Header("尺寸")]
-    [SerializeField] Vector2 panelSize = new Vector2(520f, 460f);
-    [SerializeField] Vector2 buttonSize = new Vector2(340f, 58f);
-    [SerializeField] float buttonGap = 14f;
+    [SerializeField] Vector2 panelSize = new Vector2(520f, 540f);
+    [SerializeField] Vector2 buttonSize = new Vector2(340f, 52f);
+    [SerializeField] float buttonGap = 12f;
     [SerializeField] int titleFontSize = 46;
-    [SerializeField] int buttonFontSize = 26;
+    [SerializeField] int buttonFontSize = 24;
 
     [Header("场景")]
     [SerializeField] string menuSceneName = "MainMenu";
+    // 玩法介绍面板：留空会自动在场景里找
+    [SerializeField] HowToPlayPanel howToPlay;
 
     CanvasGroup group;
     bool paused;
@@ -58,12 +60,18 @@ public class PauseMenu : MonoBehaviour
     void Start()
     {
         SetVisible(false);
+        if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
     }
 
     void Update()
     {
         // 游戏已经结束（结算界面显示中）时，Esc 归 HUDManager 管，这里不响应
         if (IsGameOver()) return;
+
+        // 【玩法介绍打开时，Esc 只关玩法介绍、不切暂停】
+        //   HowToPlayPanel 自己也监听 Esc 关闭，两者若都响应，
+        //   一次 Esc 会"关掉玩法介绍 + 顺手把暂停菜单也切回游戏" ✗
+        if (howToPlay != null && howToPlay.IsShowing) return;
 
         if (Input.GetKeyDown(KeyCode.Escape)) Toggle();
     }
@@ -112,6 +120,69 @@ public class PauseMenu : MonoBehaviour
             Debug.LogWarning("【暂停】当前场景不在 Build Settings 里，无法重玩。");
     }
 
+    /// <summary>
+    /// 从暂停菜单打开玩法介绍。
+    ///
+    /// 【为什么暂停菜单里也要能看玩法介绍】（玩家要求）
+    ///   玩家进游戏后可能忘了某个操作（比如空格是生长），
+    ///   不该强制退回主菜单才能看说明 —— 暂停时直接看最方便 ✓
+    ///
+    /// 【为什么打开时暂停菜单保持显示】
+    ///   玩法介绍面板会叠在暂停菜单之上（它的层级更高、有全屏遮罩）。
+    ///   看完关闭玩法介绍后，玩家回到暂停菜单，继续"继续/重开/退出"的选择。
+    ///   如果打开时把暂停菜单也关了，会丢失当前的选择上下文 ✗
+    /// </summary>
+    void ShowHowToPlay()
+    {
+        if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
+
+        // ===== 【兜底：场景里没预置面板就运行时自己建一个】=====
+        // 【为什么必须这样做】
+        //   Main 场景本来没有 HowToPlayPanel（它只在 MainMenu 里），
+        //   而且"点菜单 54 再保存场景"这一步很容易漏 —— 漏了就是玩家反馈的
+        //   "在 Main 场景按 Esc 点玩法介绍没反应" ✗
+        //   运行时自建：无论场景有没有预置、有没有打包，都能保证功能可用 ✓
+        //   先按名字找一遍，避免重复创建（物体始终 active，FindObjectOfType 也能找到它）。
+        if (howToPlay == null)
+        {
+            Canvas canvas = GetComponentInParent<Canvas>();
+            Transform parent = canvas != null ? canvas.transform : transform.parent;
+            Transform existing = parent != null ? parent.Find("HowToPlay") : null;
+
+            GameObject host;
+            if (existing != null)
+            {
+                host = existing.gameObject;
+            }
+            else
+            {
+                host = new GameObject("HowToPlay", typeof(RectTransform));
+                host.transform.SetParent(parent, false);
+                var rt = host.GetComponent<RectTransform>();
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.one;
+                rt.offsetMin = Vector2.zero;
+                rt.offsetMax = Vector2.zero;
+            }
+
+            howToPlay = host.GetComponent<HowToPlayPanel>();
+            if (howToPlay == null) howToPlay = host.AddComponent<HowToPlayPanel>();
+        }
+
+        if (howToPlay != null)
+        {
+            // 【层级靠 HowToPlayPanel 自己的 Canvas + sortingOrder 保证】
+            //   它会给自身挂 Canvas(overrideSorting, sortingOrder=30000)，
+            //   所以跨 Canvas 也能稳定压在最上面，这里不需要 SetAsLastSibling ✓
+            //   （SetAsLastSibling 只在同一 Canvas 内有效，之前就是它失效导致被暂停菜单盖住）
+            howToPlay.Show();
+        }
+        else
+        {
+            Debug.LogWarning("【暂停】无法创建 HowToPlayPanel，玩法介绍不可用。");
+        }
+    }
+
     void BackToMenu()
     {
         Time.timeScale = 1f;
@@ -132,6 +203,10 @@ public class PauseMenu : MonoBehaviour
     // ===== 构建 UI =====
     void Build()
     {
+        // 【保证面板够高】场景里可能存着旧值（比如 460），
+        //   4 个按钮 + 间距 + 标题 + 底部提示 至少要 ~540 才不挤 ✗
+        //   用 Max 夹一下，避免"改了脚本但场景旧值盖住"导致排版依旧错乱 ✓
+        panelSize.y = Mathf.Max(panelSize.y, 540f);
         var root = GetComponent<RectTransform>();
         if (root == null) root = gameObject.AddComponent<RectTransform>();
         root.anchorMin = Vector2.zero;
@@ -165,15 +240,20 @@ public class PauseMenu : MonoBehaviour
 
         // 标题
         MakeText(panel.transform, "Title", "暂 停", titleFontSize, titleColor, FontStyle.Bold,
-                 new Vector2(0f, 0.78f), new Vector2(1f, 0.94f));
+                 new Vector2(0f, 0.80f), new Vector2(1f, 0.96f));
 
-        // 三个按钮
-        float totalBtnH = 3 * buttonSize.y + 2 * buttonGap;
-        float startY = 0.34f;   // 第一个按钮的中心（相对面板高度的比例）
+        // 【四个按钮：从上往下排，整体偏下】
+        // 【踩过的坑】旧代码是 index 越大 y 越高（从下往上堆），
+        //   最上面那个按钮正好顶到「暂停」标题上，把字挡住 ✗
+        //   现在改成"第一个在最上、依次往下"，并让整组按钮落在面板中线偏下，
+        //   标题（顶部 0.80~0.96）和按钮之间留出明显空隙 ✓
+        float groupCenterY = -24f;   // 按钮组整体中心，相对面板中心的像素偏移（负 = 偏下）
+        float totalBtnH = 4 * buttonSize.y + 3 * buttonGap;
 
-        MakeButton(panel.transform, "继续游戏", 0, startY, totalBtnH, Resume);
-        MakeButton(panel.transform, "重新开始", 1, startY, totalBtnH, Restart);
-        MakeButton(panel.transform, "返回主菜单", 2, startY, totalBtnH, BackToMenu);
+        MakeButton(panel.transform, "继续游戏", 0, groupCenterY, totalBtnH, Resume);
+        MakeButton(panel.transform, "重新开始", 1, groupCenterY, totalBtnH, Restart);
+        MakeButton(panel.transform, "玩法介绍", 2, groupCenterY, totalBtnH, ShowHowToPlay);
+        MakeButton(panel.transform, "返回主菜单", 3, groupCenterY, totalBtnH, BackToMenu);
 
         // 底部提示
         MakeText(panel.transform, "Hint", "按 Esc 继续游戏", 18,
@@ -181,7 +261,7 @@ public class PauseMenu : MonoBehaviour
                  new Vector2(0f, 0.04f), new Vector2(1f, 0.12f));
     }
 
-    void MakeButton(Transform parent, string label, int index, float startY,
+    void MakeButton(Transform parent, string label, int index, float groupCenterY,
                     float totalBtnH, UnityEngine.Events.UnityAction onClick)
     {
         var go = new GameObject($"Btn_{label}", typeof(RectTransform));
@@ -192,9 +272,12 @@ public class PauseMenu : MonoBehaviour
         rt.pivot = new Vector2(0.5f, 0.5f);
         rt.sizeDelta = buttonSize;
 
-        // 【纵向排布】以面板中心为基准，三个按钮整体居中
-        float offsetY = -index * (buttonSize.y + buttonGap);
-        rt.anchoredPosition = new Vector2(0f, (startY - 0.5f) * panelSize.y - offsetY);
+        // 【从上往下排】
+        //   index 0 在按钮组最顶端，index 越大越往下。
+        //   totalBtnH 是整组高度，先算出顶端位置，再逐个减去 (按钮高 + 间距)。
+        float topY = groupCenterY + totalBtnH * 0.5f - buttonSize.y * 0.5f;
+        float y = topY - index * (buttonSize.y + buttonGap);
+        rt.anchoredPosition = new Vector2(0f, y);
 
         var img = go.AddComponent<Image>();
         img.sprite = UIHelpers.RoundSpriteLarge();

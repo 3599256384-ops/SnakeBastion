@@ -26,10 +26,12 @@ using UnityEngine.UI;
 public class HowToPlayPanel : MonoBehaviour
 {
     [Header("尺寸")]
-    [SerializeField] Vector2 panelSize = new Vector2(980f, 720f);
+    // 面板尺寸/字号/行距的真实下限在 Build() 里用 Mathf.Max/Min 夹死 ——
+    //   因为场景里存着旧值（720/24/10），会盖住这里的默认值 ✗
+    [SerializeField] Vector2 panelSize = new Vector2(980f, 880f);
     [SerializeField] int titleFontSize = 52;
-    [SerializeField] int bodyFontSize = 24;
-    [SerializeField] float lineSpacing = 10f;
+    [SerializeField] int bodyFontSize = 20;
+    [SerializeField] float lineSpacing = 2f;
 
     [Header("配色")]
     [SerializeField] Color panelColor = new Color(0.06f, 0.09f, 0.13f, 0.96f);
@@ -45,39 +47,84 @@ public class HowToPlayPanel : MonoBehaviour
 
     // ---- 说明内容 ----
     // 【为什么写成常量数组而不是一个个摆 Text】
-    //   6 条说明手摆要 6 个 Text 节点、逐个对坐标，改文案还得重新对齐 ✗
+    //   手摆要很多个 Text 节点、逐个对坐标，改文案还得重新对齐 ✗
     //   写在这里，代码按行数自动排版，加一条只要加一行字符串 ✓
+    //
+    // 【排版原则：每行都要短】
+    //   面板宽 980，正文可用宽度约 860。20 号中文字一行约 40 字，
+    //   超过就会折行 → 行数翻倍 → 溢出面板底部 ✗
+    //   所以这里刻意把每行控制在 30 字以内，并把括号里的说明写短 ✓
     static readonly string[] Lines =
     {
-        "<b>目标</b>：守住中央的核心，撑过全部波次的敌人。",
+        "<b>目标</b>：守住中央的核心，撑过全部波次。",
         "",
-        "<b>A / D</b>　转向（蛇会自动前进，不能后退）",
-        "<b>W</b>　　　冲刺（消耗 1 能量，冲刺时撞敌人可以咬伤它）",
-        "<b>Shift</b>　　驻守（按住停止前进，身体保持弯曲；炮塔射速全开）",
+        "<b>A / D</b>　　转向（自动前进，不能后退）",
+        "<b>W</b>　　　　冲刺（消耗 1 能量，撞敌人可咬伤）",
+        "<b>Shift</b>　　　驻守（停止前进，炮塔射速全开）",
+        "<b>空格</b>　　　消耗防守能量，生长 1 节蛇身",
         "",
-        "<b>鼠标左键</b>　按住连射（所有炮塔朝鼠标方向开火）",
-        "<b>鼠标移动</b>　瞄准（蛇身上有炮塔时，光标变成准星）",
+        "<b>鼠标移动</b>　瞄准（有炮塔时光标变准星）",
+        "<b>鼠标左键</b>　按住连射（炮塔朝鼠标方向开火）",
         "",
-        "<b>吃能量球</b>　身体变长，能量增加",
-        "<b>点炮塔卡片</b>　再点蛇身中段，就能把那一节升级成炮塔",
+        "<b>吃能量球</b>　获得防守能量（可生长或造炮塔）",
+        "<b>炮塔卡片</b>　点卡片再点蛇身中段即可建造",
         "",
-        "<b>小提示</b>：移动时炮塔射速只有 35%，想全力输出就按住 Shift 驻守。",
+        "<b>Q / 技能卡片</b>　逆鳞·千军扫（5 能量）",
+        "　　身体横扫 4 下，扫中敌人造成伤害并击飞",
+        "<b>提示</b>：移动时射速 35%，驻守可全力输出。",
     };
 
     void Awake()
     {
         Build();
+
+        // 【初始隐藏放在 Awake 而不是 Start】
+        //   暂停菜单会在运行时**动态创建**本组件（Main 场景里没有预置）。
+        //   如果放在 Start：动态创建后我们立刻调 Show()，但下一帧 Start 又会 Hide()，
+        //   把刚显示的面板盖掉 → 玩家看到的就是"点了没反应" ✗
+        //   放在 Awake：AddComponent 返回时已经隐藏，随后外部 Show() 能正常覆盖 ✓
+        if (!showOnStart) Hide();
     }
 
     void Start()
     {
+        // 只有明确要求"启动就显示"时才主动 Show；其余情况完全由外部控制。
         if (showOnStart) Show();
-        else Hide();
     }
 
     /// <summary>构建面板（只建一次）。</summary>
     void Build()
     {
+        // ===== 【一、独立 Canvas：保证永远盖在所有 UI 之上】=====
+        // 【踩过的坑：Main 场景里玩法介绍被暂停菜单盖住】
+        //   Main 场景有 UI_Canvas 和 GameHUD_Canvas 两个 Canvas。
+        //   玩法介绍挂在其中一个、暂停菜单挂在另一个，
+        //   而 transform.SetAsLastSibling() **只在同一个 Canvas 内有效** ——
+        //   跨 Canvas 的先后顺序完全由各自的 sortingOrder 决定 ✗
+        //   【修法】给自己挂一个 Canvas 并 overrideSorting + 高 sortingOrder，
+        //   它就成了独立的排序层，无论挂在哪个 Canvas 下、无论谁先谁后，
+        //   都稳定压在其它 UI 上面 ✓
+        var ownCanvas = GetComponent<Canvas>();
+        if (ownCanvas == null) ownCanvas = gameObject.AddComponent<Canvas>();
+        ownCanvas.overrideSorting = true;
+        ownCanvas.sortingOrder = 30000;   // 足够大：高于任何正常 UI 层
+
+        // 【独立 Canvas 必须自带 GraphicRaycaster】
+        //   否则父 Canvas 的射线检测管不到这一层，黑幕点击和 × 按钮全部失效 ✗
+        if (GetComponent<UnityEngine.UI.GraphicRaycaster>() == null)
+            gameObject.AddComponent<UnityEngine.UI.GraphicRaycaster>();
+
+        // ===== 【二、强制参数下限：挡住场景里存的旧值】=====
+        // 【为什么需要】Unity 的规矩是**场景序列化值优先于脚本默认值**。
+        //   MainMenu.unity 里存着 panelSize 720 / bodyFontSize 24 / lineSpacing 10，
+        //   把这里改成 780/22/3 也不会生效 —— 玩家看到的还是旧排版 ✗
+        //   （这个坑之前倒计时颜色也踩过一次）
+        //   这里用 Max/Min 夹死，保证无论场景存什么，实际效果都是新排版 ✓
+        panelSize.x = Mathf.Max(panelSize.x, 980f);
+        panelSize.y = Mathf.Max(panelSize.y, 880f);
+        bodyFontSize = Mathf.Min(bodyFontSize, 20);
+        lineSpacing = Mathf.Min(lineSpacing, 2f);
+
         root = GetComponent<RectTransform>();
         if (root == null) root = gameObject.AddComponent<RectTransform>();
 
@@ -128,8 +175,10 @@ public class HowToPlayPanel : MonoBehaviour
         var body = new GameObject("Body", typeof(RectTransform));
         body.transform.SetParent(panel.transform, false);
         var bRt = body.GetComponent<RectTransform>();
-        bRt.anchorMin = new Vector2(0.06f, 0.08f);
-        bRt.anchorMax = new Vector2(0.94f, 0.84f);
+        // 【正文上边界 0.84 → 0.82、下边界 0.08 → 0.13】
+        //   上边给标题让一点，下边给底部提示留出独立空间，互不重叠 ✓
+        bRt.anchorMin = new Vector2(0.06f, 0.13f);
+        bRt.anchorMax = new Vector2(0.94f, 0.82f);
         bRt.offsetMin = Vector2.zero;
         bRt.offsetMax = Vector2.zero;
 
@@ -139,9 +188,14 @@ public class HowToPlayPanel : MonoBehaviour
         bodyText.color = bodyColor;
         bodyText.alignment = TextAnchor.UpperLeft;
         bodyText.supportRichText = true;
-        bodyText.lineSpacing = lineSpacing / Mathf.Max(1, bodyFontSize) + 1f;
+        // lineSpacing 现在直接当"额外像素"用（不再换算成倍率），
+        // 避免 14 行 × 大倍率 把内容顶出面板 ✗
+        bodyText.lineSpacing = 1f + lineSpacing / Mathf.Max(1, bodyFontSize);
         bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
-        bodyText.verticalOverflow = VerticalWrapMode.Overflow;
+        // 【Overflow → Truncate】兜底：万一某行还是太长折了行，
+        //   内容也只会在正文区域内被裁掉，绝不会画到面板外面压住底部按钮 ✗
+        //   （之前就是 Overflow 让"小提示"跑到了面板外、盖住选关卡片）
+        bodyText.verticalOverflow = VerticalWrapMode.Truncate;
         bodyText.text = string.Join("\n", Lines);
 
         // ---- 关闭按钮（右上角）----
@@ -163,15 +217,17 @@ public class HowToPlayPanel : MonoBehaviour
                    new Vector2(0f, 0f), new Vector2(1f, 1f));
 
         // ---- 底部提示 ----
+        // 【锚点下移到 0.01~0.06，字号 18 → 16】
+        //   给正文让出下方空间，避免"小提示"那行和"点击任意处关闭"叠在一起 ✗
         CreateText(panel.transform, "Hint", "点击任意处或按 Esc 关闭",
-                   18, new Color(0.6f, 0.65f, 0.72f), FontStyle.Normal,
-                   new Vector2(0.06f, 0.02f), new Vector2(0.94f, 0.07f));
+                   16, new Color(0.6f, 0.65f, 0.72f), FontStyle.Normal,
+                   new Vector2(0.06f, 0.01f), new Vector2(0.94f, 0.06f));
     }
 
     void Update()
     {
         // Esc 关闭（只在显示时生效）
-        if (group != null && group.alpha > 0f && Input.GetKeyDown(KeyCode.Escape))
+        if (IsShowing && Input.GetKeyDown(KeyCode.Escape))
             Hide();
     }
 
@@ -181,26 +237,44 @@ public class HowToPlayPanel : MonoBehaviour
         group.alpha = 1f;
         group.interactable = true;
         group.blocksRaycasts = true;
-        // 【为什么用 SetActive 而不是只调 alpha】
-        //   只调 alpha 时面板仍在接收点击，会挡住下面的选关卡片 ✗
-        //   同时关掉 blocksRaycasts 也能达到目的，但 SetActive 更彻底、性能也更好 ✓
-        gameObject.SetActive(true);
+        // 【绝不用 SetActive】见 Hide() 的注释：物体一旦 inactive，
+        //   FindObjectOfType 就找不到它，主菜单点按钮会"没反应" ✗
     }
 
     public void Hide()
     {
         if (group == null) return;
+        // ===== 【只用 CanvasGroup 控制可见性，GameObject 始终保持 active】=====
+        // 【踩过的坑：主菜单玩法介绍弹不出来】
+        //   旧版 Hide() 里写了 gameObject.SetActive(false)。物体一加载就 inactive，
+        //   而 LevelSelectUI 用 FindObjectOfType<HowToPlayPanel>() 找它 ——
+        //   这个 API **不返回 inactive 物体上的组件** → 引用永远为 null → 点了没反应 ✗
+        //   （Main 场景能用是因为 PauseMenu 改用了按名字 transform.Find，能找到 inactive）
+        //
+        //   blocksRaycasts=false 已经足够让"看不见的面板"不挡住下面的选关卡片，
+        //   所以完全没必要 SetActive ✓
         group.alpha = 0f;
         group.interactable = false;
         group.blocksRaycasts = false;
-        gameObject.SetActive(false);
     }
 
     public void Toggle()
     {
-        if (gameObject.activeSelf) Hide();
+        if (IsShowing) Hide();
         else Show();
     }
+
+    /// <summary>
+    /// 面板当前是否正在显示。
+    /// 【给 PauseMenu 用】暂停菜单的 Esc 和本面板的 Esc 会冲突 ——
+    ///   当玩法介绍叠在暂停菜单之上时，Esc 应该只关闭本面板，
+    ///   而不是同时把暂停菜单也切回游戏 ✗
+    ///   所以暂停菜单每次要判断"玩法介绍是否开着"，开着就不响应 Esc。
+    ///
+    /// 【为什么用 alpha 而不是 activeSelf】见 Hide() 注释：
+    ///   物体始终 active，可见性完全由 CanvasGroup.alpha 表达 ✓
+    /// </summary>
+    public bool IsShowing => group != null && group.alpha > 0f;
 
     /// <summary>创建一段铺满指定锚点区域的文字（辅助方法）。</summary>
     void CreateText(Transform parent, string name, string content,

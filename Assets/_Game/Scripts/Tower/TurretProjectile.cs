@@ -107,12 +107,35 @@ public class TurretProjectile : MonoBehaviour
         EnemyAI hit = FindHitEnemy(p, reach);
         if (hit == null) return;
 
-        bool killed = hit.TakeDamage(damage);
+        // ===== 【必须保证子弹无论如何都被回收】（打包后"一枪死"的根因）=====
+        // 【踩过的坑】旧代码是顺序执行：
+        //     bool killed = hit.TakeDamage(damage);   ← 如果这里抛异常…
+        //     ... 音效 ...
+        //     SimplePool.Release(gameObject);          ← …这一行就永远不执行 ✗
+        //   打包版里 EnemyAI.FlashOnHit() 因为拿不到 shader 会抛 ArgumentNullException，
+        //   于是子弹留在原地、下一帧又判定"命中同一只敌人"、又扣一次血 →
+        //   8 帧（0.13 秒）内把 8 血打光 → 玩家看到的就是"一枪秒杀" ✗
+        //
+        // 【修法】把"扣血"放进 try，"回收"放进 finally。
+        //   无论伤害结算成不成功，这颗子弹都必须归还池子，绝不能留在场上重复命中 ✓
+        bool killed = false;
+        try
+        {
+            killed = hit.TakeDamage(damage);
+        }
+        catch (System.Exception ex)
+        {
+            // 【为什么只 Warning】伤害结算失败是"表现层问题"，
+            //   不该让整个游戏停下来；但必须留日志方便排查 ✓
+            Debug.LogWarning($"【子弹】结算伤害时出错（子弹已回收）：{ex.Message}");
+        }
+        finally
+        {
+            SimplePool.Release(gameObject);
+        }
 
         if (killed) AudioManager.Instance?.PlayEnemyDeath();
         else AudioManager.Instance?.PlayHit();
-
-        SimplePool.Release(gameObject);
     }
 
     /// <summary>

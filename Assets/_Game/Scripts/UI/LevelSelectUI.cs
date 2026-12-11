@@ -82,7 +82,9 @@ public class LevelSelectUI : MonoBehaviour
         {
             Transform child = transform.GetChild(i);
             if (child == null) continue;
-            if (child.name.StartsWith("Card_") || child.name == "HowToPlayButton")
+            if (child.name.StartsWith("Card_") ||
+                child.name == "HowToPlayButton" ||
+                child.name == "QuitButton")
                 Destroy(child.gameObject);
         }
         cards.Clear();
@@ -142,9 +144,47 @@ public class LevelSelectUI : MonoBehaviour
 
     void BuildHelpButton(float gridTotalH)
     {
-        var go = new GameObject("HowToPlayButton", typeof(RectTransform));
+        // 网格底部再往下一点，作为这一排按钮的基线
+        float rowY = -gridTotalH * 0.5f - helpButtonGap - helpButtonSize.y * 0.5f;
+
+        // ===== 【一排两个按钮：玩法介绍 + 退出游戏】=====
+        // 【为什么做成并排而不是上下两行】底部空间有限，上下叠会顶到屏幕边缘；
+        //   并排更紧凑，而且"说明"和"退出"是同级操作，视觉上也该平级 ✓
+        float gap = 24f;
+        float totalW = helpButtonSize.x * 2f + gap;
+
+        // 左：玩法介绍
+        MakeBottomButton("HowToPlayButton", "玩 法 介 绍",
+                         new Vector2(-helpButtonSize.x * 0.5f - gap * 0.5f, rowY),
+                         new Color(0.18f, 0.28f, 0.40f, 0.95f),
+                         () =>
+                         {
+                             if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
+                             if (howToPlay != null) howToPlay.Show();
+                             else Debug.LogWarning("【选关】场景里没有 HowToPlayPanel，无法显示玩法介绍。");
+                         });
+
+        // 右：退出游戏
+        MakeBottomButton("QuitButton", "退 出 游 戏",
+                         new Vector2(helpButtonSize.x * 0.5f + gap * 0.5f, rowY),
+                         new Color(0.34f, 0.16f, 0.18f, 0.95f),
+                         QuitGame);
+
+        _ = totalW;   // 保留变量便于以后调成三按钮
+    }
+
+    /// <summary>
+    /// 在主菜单底部建一个按钮（统一的样式/锚点/层级处理）。
+    /// 【为什么抽成方法】两个按钮除了文字、位置、颜色、回调全都一样，
+    ///   复制两遍容易改漏。抽出来只传差异 ✓
+    /// </summary>
+    void MakeBottomButton(string objName, string label, Vector2 anchoredPos,
+                          Color bgColor, UnityEngine.Events.UnityAction onClick)
+    {
+        var go = new GameObject(objName, typeof(RectTransform));
         go.transform.SetParent(transform, false);
 
+        // 插到标题之前，保证标题在最上层（和卡片同样的处理）
         Transform title = transform.Find("SNAKE_TITLE");
         if (title != null) go.transform.SetSiblingIndex(title.GetSiblingIndex());
 
@@ -152,26 +192,18 @@ public class LevelSelectUI : MonoBehaviour
         rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
         rt.pivot = new Vector2(0.5f, 0.5f);
         rt.sizeDelta = helpButtonSize;
-
-        // 网格底部 = -totalH/2，再往下留 helpButtonGap
-        float y = -gridTotalH * 0.5f - helpButtonGap - helpButtonSize.y * 0.5f;
-        rt.anchoredPosition = new Vector2(0f, y);
+        rt.anchoredPosition = anchoredPos;
 
         var img = go.AddComponent<Image>();
         img.sprite = UIHelpers.RoundSpriteLarge();
         img.type = Image.Type.Sliced;
-        img.color = new Color(0.18f, 0.28f, 0.40f, 0.95f);
+        img.color = bgColor;
 
         var btn = go.AddComponent<Button>();
         btn.targetGraphic = img;
-        btn.onClick.AddListener(() =>
-        {
-            if (howToPlay == null) howToPlay = FindObjectOfType<HowToPlayPanel>();
-            if (howToPlay != null) howToPlay.Show();
-            else Debug.LogWarning("【选关】场景里没有 HowToPlayPanel，无法显示玩法介绍。");
-        });
+        btn.onClick.AddListener(onClick);
 
-        // 按钮文字
+        // 文字
         var txtGO = new GameObject("Label", typeof(RectTransform));
         txtGO.transform.SetParent(go.transform, false);
         var tRt = txtGO.GetComponent<RectTransform>();
@@ -186,8 +218,31 @@ public class LevelSelectUI : MonoBehaviour
         t.fontStyle = FontStyle.Bold;
         t.color = new Color(0.85f, 0.92f, 1f);
         t.alignment = TextAnchor.MiddleCenter;
-        t.text = "玩 法 介 绍";
+        t.text = label;
         t.raycastTarget = false;   // 让点击穿透到按钮本身
+    }
+
+    /// <summary>
+    /// 退出游戏。
+    ///
+    /// 【为什么两层保护】Application.Quit 在**编辑器里不起作用**（Unity 故意忽略，
+    ///   否则编辑器会自己关掉）—— 所以在编辑器里点这个按钮会"没反应"，
+    ///   容易让人以为功能坏了 ✗
+    ///   这里在编辑器下改成停止 Play 模式，打包版才真正退出 ✓
+    ///
+    /// 【为什么不用 Environment.Exit】那会跳过所有清理（存档、日志 flush），
+    ///   Application.Quit 才是 Unity 的方式 ✓
+    /// </summary>
+    void QuitGame()
+    {
+#if UNITY_EDITOR
+        // 编辑器里：停掉 Play 模式（模拟"退出"），并在 Console 说清楚
+        Debug.Log("【退出】编辑器环境下不会真的关闭程序，已停止 Play 模式。打包版会真正退出。");
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Debug.Log("【退出】正在关闭游戏…");
+        Application.Quit();
+#endif
     }
 
     /// <summary>
