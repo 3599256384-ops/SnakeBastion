@@ -124,7 +124,7 @@ public class SnakeController : MonoBehaviour
     //   每帧把身体各采样点的世界坐标反推成格子，写回 node.gridPos。
     //   于是 snake.Occupies(cell) / node.gridPos / 敌人 BFS / 炮塔目标 全部照常工作，
     //   只有"蛇怎么动、身体怎么摆"换成了连续模型 ✓
-    [SerializeField] float moveSpeed = 1.6f;            // 前进速度（世界单位/秒，1 格 = 1 单位）
+    [SerializeField] float moveSpeed = 0.8f;            // 前进速度（世界单位/秒，1 格 = 1 单位）
 
     [Header("冲刺（W 键，消耗能量）")]
     // 【为什么加冲刺】蛇是自动前进的，玩家只能转向。加一个"花能量换速度"的能力，
@@ -177,18 +177,18 @@ public class SnakeController : MonoBehaviour
     //   按住 A/D 时蛇头以这个角速度持续旋转，松手就保持当前方向直行 —— 这才是"蛇"的操控 ✓
     //   转得慢 → 轨迹平缓 → 各节切向差小 → 模型不裂 ✓
     //   【调参方向】觉得转得慢 → 调大；急转时模型裂 → 调小
-    [SerializeField] float headTurnSpeed = 125f;
+    [SerializeField] float headTurnSpeed = 170f;
 
     // 【转向输入平滑】把键盘的 -1 / 0 / 1 平滑成模拟量，
     //   让"按下开始转 / 松手停止转"不生硬，接近摇杆的柔和感但不失响应。
     [SerializeField] float turnInputSmooth = 10f;
 
-    [SerializeField] float bodySpacing = 1.0f;         // 身体每节间距（世界单位）：= 1 格
+    [SerializeField] float bodySpacing = 1.2f;         // 身体每节间距（世界单位）：= 1 格
     // 【身体跟随强度】越大贴得越紧。
     //   100 = 几乎零延迟，但蛇短时整条像一根直线（没有弯曲感）✗
     //   35  = 留一点自然拖尾，转弯能看出蛇形 ✓（本次按玩家反馈调低）
     //   可在 Inspector 里慢慢试：越小越软，10 以下会明显拖沓。
-    [SerializeField] float bodyFollowSharpness = 35f;
+    [SerializeField] float bodyFollowSharpness = 10f;
 
     // 【驻守时冻结身体跟随】（玩家要求）
     //   按住 Shift 时身体不再跟随蛇头，位置完全保持不变 →
@@ -285,11 +285,8 @@ public class SnakeController : MonoBehaviour
     // 把一个蛇身节点升级成炮塔的能量消耗。
     // 经济设计：3 能量 / 座 ≈ 少长 3 节城墙，逼玩家在“变长”和“火力”之间取舍。
     [SerializeField] int turretCost = 3;
-    // 点选半径（世界单位）：鼠标射线与地面相交的点，离某个方块中心多近才算“点中了它”。
-    // 方块是 0.9 大小（nodeScale），半径 0.7 刚好覆盖整个可见方块，又不会误点到隔壁格。
-    [SerializeField] float turretClickRadius = 0.7f;
-    // 悬停高亮颜色：按 E 进入“待命”后，鼠标指着的那一节如果真能建造就会亮成这个颜色。
-    // 为什么需要它：现在“点空地”也会退出待命，所以点之前必须能看清自己指着哪一节。
+    // 悬停高亮颜色：面板选节时鼠标指着的那一节如果真能建造就会亮成这个颜色。
+    // 为什么需要它：现在"点空地"也会退出待命，所以点之前必须能看清自己指着哪一节。
     [SerializeField] Color turretHoverColor = new Color(1f, 1f, 0.45f);
 
     [Header("碰撞眩晕（统一机制）")]
@@ -1807,88 +1804,23 @@ public class SnakeController : MonoBehaviour
     }
 
     /// <summary>
-    /// 读取炮塔编辑输入（DEV-003）——**【一次 E 只换一次点击】**：
-    ///   E 键     —— 进入 / 取消“待命”状态（再按一次 E 可主动取消）；
-    ///   鼠标左键 —— 待命期间点一下：点中可升级的蛇身中段就建造，**无论成败都立即退出待命**。
+    /// 读取炮塔编辑输入。
     ///
-    /// 为什么改成“一次一换”：原来按一次 E 就一直挂在编辑模式里，玩家随手一次左键就会花掉能量，
-    /// 而建造是有成本的（默认 3 能量）。一次一换意味着**每次花钱都要一次明确的操作意图**。
-    /// 待命期间还会做“悬停高亮”（见 UpdateHover），让玩家点之前就看清会建在哪一节。
+    /// 【当前建造方式：全部在 UI 面板上完成，场景里不再接受点击】
+    ///   历史演进：
+    ///     V1  E 键进入待命 → 点场景里的蛇身建造
+    ///     V2  改成点底部炮塔卡片 → 仍然点场景蛇身
+    ///     V3（当前）点卡片 → 在卡片位置的"蛇身选节面板"上点某一节
+    ///   为什么最终放弃"点场景蛇身"：相机改成第三人称背后视角后，
+    ///   蛇身离镜头很近、节与节互相遮挡，鼠标几乎点不准想建的那一节 ✗
+    ///   面板用图片拼出一条蛇，点哪节就是哪节，精确且直观 ✓
     ///
-    /// 取点方式：从摄像机往鼠标位置发一条射线，与 y=0 的地面平面求交得到世界坐标，
-    /// 再找“离这个点最近的那个方块”（见 FindNearestNodeIndex）。
-    ///
-    /// 【为什么不能“先算格子、再按 gridPos 找节点”—— 这里踩过坑】
-    ///   方块是在两格之间平滑滑行的（见 UpdateViews）：任何时刻它的“逻辑格”其实已经走到下一格了，
-    ///   而玩家看到的还在半路上。若先 WorldToGrid 求出格子、再按 gridPos 匹配，
-    ///   命中的会是“视觉上还落在这一格”的那个节点 —— 也就是你点的那一节的**后一节**，
-    ///   现象就是“点这个方块，变成炮塔的却是后面那个”。所以输入拾取必须用“看到的位置”。
-    ///
-    /// 用数学平面求交而不是物理射线检测：不依赖地面必须有 Collider（Plane 上的 MeshCollider
-    /// 一旦被删/被改就失效），也少一次物理查询。地面就是 y=0（GridManager.GridToWorld 的 y 恒为 0）。
-    /// 注意：以后接 UI（DEV-007）时要在这里加 EventSystem.current.IsPointerOverGameObject()
-    /// 判断，否则点 UI 按钮会顺带在场景里造炮塔。
+    ///   所以这里只剩"清理悬停高亮"这一件事 —— 旧的射线拾取 / 悬停高亮 /
+    ///   点击建造全部删除（见 TurretBuildPanel）。
     /// </summary>
     void ReadTurretInput()
     {
-        // 【V5：E 键已移除】
-        //   现在只能用屏幕底部的炮塔卡片进入待命（见 TurretCardBar）。
-        //   为什么去掉键盘入口：两套入口会让"当前到底在不在待命"变得难以理解，
-        //   而且卡片已经可视化显示价格和可用状态，比记快捷键更友好。
-
-        if (!turretEditMode)
-        {
-            ClearHover();   // 没在待命：确保高亮被清掉（比如刚被一次点击消费掉）
-            return;
-        }
-
-        UpdateHover();      // 每帧更新“鼠标指着哪一节”（只在真的换了目标时才重画颜色）
-
-        if (!Input.GetMouseButtonDown(0)) return;
-
-        // 点 UI 上时不要顺带在场景里建造。
-        // IsPointerOverGameObject 判断"鼠标是不是在某个 UI 元素上"——
-        // 没有这个判断的话，点底部卡片的同时也会触发"点场景建造"✗
-        if (UnityEngine.EventSystems.EventSystem.current != null &&
-            UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject())
-        {
-            return;
-        }
-
-        // 一次待命只换一次点击：点完立刻退出待命，无论有没有真的建成
-        bool built = TryBuildTurretAtMouse();
-        SetTurretEditMode(false, built);
-
-        // 【修复"建造炮塔瞬间会开火"】（玩家反馈）
-        //   点击蛇身建造的那一帧，鼠标还按着；炮塔已建好 →
-        //   下一帧 TurretSystem 就会把"按住左键"当成开火指令，打出一发 ✗
-        //   这里通知炮塔系统：屏蔽开火，直到玩家松开鼠标 ✓
-        if (turretSystem == null) turretSystem = FindObjectOfType<TurretSystem>();
-        if (turretSystem != null) turretSystem.SuppressFireUntilMouseUp();
-    }
-
-    // 缓存炮塔系统引用（TurretSystem 在场景里可能后于本组件存在）
-    TurretSystem turretSystem;
-
-    /// <summary>
-    /// 待命期间每帧更新悬停目标：只有“现在真能建造”的节点才高亮
-    /// （是蛇身中段、不是已有炮塔、且能量够）——玩家不用先点一次试错，就能看出该点哪里、能量够不够。
-    /// 只在指针真的换了目标时才重画颜色，避免每帧写 MaterialPropertyBlock。
-    /// </summary>
-    void UpdateHover()
-    {
-        int index = -1;
-
-        if (TryGetMouseGroundPoint(out Vector3 world))
-        {
-            int candidate = FindNearestNodeIndex(world);
-            if (CanUpgradeToTurret(candidate)) index = candidate;
-        }
-
-        if (index == hoverNodeIndex) return; // 目标没变：不必重画
-
-        hoverNodeIndex = index;
-        RefreshAppearance();
+        ClearHover();
     }
 
     /// <summary>清掉悬停高亮（退出待命时调用）。</summary>
@@ -1898,33 +1830,6 @@ public class SnakeController : MonoBehaviour
 
         hoverNodeIndex = -1;
         RefreshAppearance();
-    }
-
-    /// <summary>鼠标射线与 y=0 地面求交；成功时通过 out 返回交点世界坐标。</summary>
-    bool TryGetMouseGroundPoint(out Vector3 world)
-    {
-        world = default;
-
-        Camera cam = Camera.main;
-        if (cam == null) return false;
-
-        var ground = new Plane(Vector3.up, Vector3.zero); // 地面：y=0 的水平面
-        Ray ray = cam.ScreenPointToRay(Input.mousePosition);
-        if (!ground.Raycast(ray, out float enter)) return false; // 射线与地面平行或朝上：没点到地面
-
-        world = ray.GetPoint(enter);
-        return true;
-    }
-
-    /// <summary>把“这一次左键”翻译成一次建造尝试；返回是否真的建成了。</summary>
-    bool TryBuildTurretAtMouse()
-    {
-        if (!TryGetMouseGroundPoint(out Vector3 world)) return false;
-
-        int index = FindNearestNodeIndex(world);
-        if (index < 0) return false; // 没点中任何方块（或离得太远）：不扣能量
-
-        return TryUpgradeNodeToTurret(index);
     }
 
     /// <summary>
@@ -2365,31 +2270,10 @@ public class SnakeController : MonoBehaviour
     }
 
     /// <summary>
-    /// 把第 index 个蛇节点升级成炮塔（DEV-003）。
-    /// 顺序与 RequestGrow 一致：先向 EnergyManager 扣费，扣费成功才改 type，
-    /// 所以能量不足时点击完全无反应（验收标准 3），也不会出现“炮塔造了但能量没扣”的漏洞。
-    /// 头尾不允许升级：蛇头是玩家操控的主体（颜色也被 RefreshAppearance 固定为头色），
-    /// 蛇尾按设计要留给固定建模使用（见该方法注释），因此只有中段能改炮塔。
-    /// index：节点索引（0 = 蛇头）。返回是否升级成功，方便以后接音效/UI 反馈。
-    /// </summary>
-    /// <summary>
-    /// 这个节点现在能不能升级成炮塔（含“能量是否够”）——**悬停高亮与真正建造共用同一套判定**。
-    /// 为什么要抽出来：两处判定若各写一遍，迟早出现“高亮了却建不了”或“没高亮反而能建”的不一致。
-    /// </summary>
-    bool CanUpgradeToTurret(int index)
-    {
-        if (index < 0 || index >= nodes.Count) return false;        // 索引失效：节点可能刚被敌人咬断
-        if (index == 0 || index == nodes.Count - 1) return false;   // 蛇头 / 蛇尾不可升级
-        if (nodes[index].type == SnakeNodeType.Tower) return false; // 已经是炮塔
-        if (energy == null) return false;                           // 没接能量账本
-
-        return energy.DefenseEnergy >= Mathf.Max(1, turretCost);     // 能量够不够（不够就不高亮）
-    }
-
     /// <summary>
     /// 把第 index 个蛇节点升级成炮塔（DEV-003）。
     /// 顺序与 RequestGrow 一致：先判断能量、再扣费，**扣费成功才改 type**，
-    /// 所以能量不足时点击完全无反应（验收标准 3），也不会出现“炮塔造了但能量没扣”的漏洞。
+    /// 所以能量不足时点击完全无反应（验收标准 3），也不会出现"炮塔造了但能量没扣"的漏洞。
     /// 头尾不允许升级：蛇头是玩家操控的主体（颜色也被 RefreshAppearance 固定为头色），
     /// 蛇尾按设计要留给固定建模使用（见该方法注释），因此只有中段能改炮塔。
     /// index：节点索引（0 = 蛇头）。返回是否升级成功，方便以后接音效/UI 反馈。
@@ -2577,35 +2461,6 @@ public class SnakeController : MonoBehaviour
             if (dx * dx + dz * dz < coverSqr) return true;
         }
         return false;
-    }
-
-    /// <summary>
-    /// 找出“离某个世界坐标最近”的蛇身节点索引；超过点选半径则返回 -1。
-    /// 只比较 XZ 平面：方块被抬高了半个身位（见 GridWorld），让 y 参与比较会引入固定偏差。
-    /// 用“最近的”而不是“格子完全相等”：鼠标不可能正好点在方块正中心，
-    /// 取最近的那个更宽容、也更符合直觉（等价于给每个方块一个圆形点击区）。
-    /// </summary>
-    int FindNearestNodeIndex(Vector3 worldPoint)
-    {
-        int best = -1;
-        float bestSqr = turretClickRadius * turretClickRadius; // 同时用作“当前最近距离”和“最大允许距离”
-
-        for (int i = 0; i < nodes.Count; i++)
-        {
-            if (nodes[i].view == null) continue;
-
-            Vector3 p = nodes[i].view.transform.position;
-            float dx = p.x - worldPoint.x;
-            float dz = p.z - worldPoint.z;
-            float sqr = dx * dx + dz * dz;
-
-            if (sqr > bestSqr) continue; // 超出点选半径（含“不比已知的更近”）：跳过
-
-            bestSqr = sqr;
-            best = i;
-        }
-
-        return best;
     }
 
     /// <summary>找到占据某格的节点在列表中的索引；没有则返回 -1。</summary>

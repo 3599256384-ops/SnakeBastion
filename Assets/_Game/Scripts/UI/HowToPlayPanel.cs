@@ -28,7 +28,7 @@ public class HowToPlayPanel : MonoBehaviour
     [Header("尺寸")]
     // 面板尺寸/字号/行距的真实下限在 Build() 里用 Mathf.Max/Min 夹死 ——
     //   因为场景里存着旧值（720/24/10），会盖住这里的默认值 ✗
-    [SerializeField] Vector2 panelSize = new Vector2(980f, 880f);
+    [SerializeField] Vector2 panelSize = new Vector2(980f, 960f);
     [SerializeField] int titleFontSize = 52;
     [SerializeField] int bodyFontSize = 20;
     [SerializeField] float lineSpacing = 2f;
@@ -65,13 +65,15 @@ public class HowToPlayPanel : MonoBehaviour
         "",
         "<b>鼠标移动</b>　瞄准（有炮塔时光标变准星）",
         "<b>鼠标左键</b>　按住连射（炮塔朝鼠标方向开火）",
+        "<b>鼠标右键拖动</b>　转动视角，观察战场全貌（松开自动回正）",
+        "<b>滚轮</b>　　　　拉近 / 拉远镜头",
         "",
         "<b>吃能量球</b>　获得防守能量（可生长或造炮塔）",
-        "<b>炮塔卡片</b>　点卡片再点蛇身中段即可建造",
+        "<b>炮塔卡片</b>　点卡片后在下方的蛇身图上点一节建塔",
         "",
         "<b>Q / 技能卡片</b>　逆鳞·千军扫（5 能量）",
         "　　身体横扫 4 下，扫中敌人造成伤害并击飞",
-        "<b>提示</b>：移动时射速 35%，驻守可全力输出。",
+        "<b>提示</b>：移动时射速 50%，驻守可全力输出。",
     };
 
     void Awake()
@@ -121,7 +123,7 @@ public class HowToPlayPanel : MonoBehaviour
         //   （这个坑之前倒计时颜色也踩过一次）
         //   这里用 Max/Min 夹死，保证无论场景存什么，实际效果都是新排版 ✓
         panelSize.x = Mathf.Max(panelSize.x, 980f);
-        panelSize.y = Mathf.Max(panelSize.y, 880f);
+        panelSize.y = Mathf.Max(panelSize.y, 960f);
         bodyFontSize = Mathf.Min(bodyFontSize, 20);
         lineSpacing = Mathf.Min(lineSpacing, 2f);
 

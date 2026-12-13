@@ -98,6 +98,7 @@ public class TurretCardBar : MonoBehaviour
     GameObject barBackground;          // 底板（可关）
     int selectedIndex = -1;            // 当前选中的卡片（-1 = 没选）
     int lastEnergy = int.MinValue;     // 上一帧能量，用于"只在变化时刷新"
+    TurretBuildPanel buildPanel;       // 蛇身选节面板（第一次点卡片时动态创建）
 
     void Start()
     {
@@ -120,6 +121,16 @@ public class TurretCardBar : MonoBehaviour
         if (snake != null && selectedIndex >= 0 && !snake.IsTurretEditMode)
         {
             selectedIndex = -1;
+            HideBuildPanel();   // 待命态被外部取消时，选节面板也要一起收起
+            RefreshCardStates();
+        }
+
+        // 右键 = 取消建造（右键是"转视角"，但在建造态下更应该优先响应"取消"）
+        if (selectedIndex >= 0 && Input.GetMouseButtonDown(1))
+        {
+            selectedIndex = -1;
+            if (snake != null) snake.ExitTurretEditFromUI();
+            HideBuildPanel();
             RefreshCardStates();
         }
     }
@@ -319,7 +330,12 @@ public class TurretCardBar : MonoBehaviour
     }
 
     /// <summary>
-    /// 点卡片：进入炮塔建造待命。再点一次同一张 = 取消。
+    /// 点卡片：弹出"蛇身选节面板"，玩家在面板上点某一节建塔。再点一次同一张 = 取消。
+    ///
+    /// 【为什么改成面板选节，而不是点场景里的蛇身】
+    ///   相机改成第三人称背后视角后，蛇身离镜头很近、节与节互相遮挡，
+    ///   用鼠标点场景里的某一节几乎点不准（想建第 3 节、结果点到第 5 节）✗
+    ///   改成"在 UI 上摆一排节、点哪个就是哪个" —— 精确、直观、不受相机影响 ✓
     /// </summary>
     void OnCardClicked(int index)
     {
@@ -330,6 +346,7 @@ public class TurretCardBar : MonoBehaviour
         {
             selectedIndex = -1;
             snake.ExitTurretEditFromUI();
+            HideBuildPanel();
             RefreshCardStates();
             return;
         }
@@ -339,7 +356,100 @@ public class TurretCardBar : MonoBehaviour
 
         selectedIndex = index;
         snake.EnterTurretEditFromUI();
+        // 【顺序很重要】先创建面板，再隐藏卡片。
+        //   反过来的话，SetBarVisible(false) 遍历子物体时面板还不存在，
+        //   等面板建出来就已经是"卡片隐藏"状态，恢复时找不到它 → 面板残留/卡片不回来 ✗
+        ShowBuildPanel();
         RefreshCardStates();
+    }
+
+    /// <summary>显示蛇身选节面板（没有就动态建一个）。</summary>
+    void ShowBuildPanel()
+    {
+        if (buildPanel == null)
+        {
+            // 【挂在哪里很重要】
+            //   面板用"左下角锚点 + 距左边/下边 leftMargin/bottomMargin"定位，
+            //   这要求它的父物体 rect 覆盖整个屏幕。
+            //   卡片栏自己通常是一个铺满 Canvas 的空容器（它的卡片是用锚点定位的子物体），
+            //   所以挂在 transform 下面，坐标就和卡片对齐了 ✓
+            //   （挂到 Canvas 的直接子物体也能工作，但如果 Canvas 有缩放/偏移就会偏）
+            var go = new GameObject("TurretBuildPanel", typeof(RectTransform));
+            go.transform.SetParent(transform, false);
+
+            // 先把容器铺满父级，再让面板自己在左下角定位
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            buildPanel = go.AddComponent<TurretBuildPanel>();
+        }
+        buildPanel.Show();
+    }
+
+    void HideBuildPanel()
+    {
+        if (buildPanel != null) buildPanel.Hide();
+    }
+
+    /// <summary>
+    /// 供 TurretBuildPanel 回调：玩家已经在面板上建好塔了。
+    /// 这里负责"退出待命态 + 卡片恢复未选中"。
+    /// </summary>
+    public void OnTurretBuiltFromPanel()
+    {
+        selectedIndex = -1;
+        if (snake != null) snake.ExitTurretEditFromUI();
+        HideBuildPanel();
+        RefreshCardStates();
+    }
+
+    /// <summary>供 TurretBuildPanel 回调：玩家右键取消了选节。</summary>
+    public void OnTurretBuildCancelled()
+    {
+        selectedIndex = -1;
+        if (snake != null) snake.ExitTurretEditFromUI();
+        RefreshCardStates();
+    }
+
+    /// <summary>
+    /// 显示 / 隐藏整排卡片（含底板），但**不影响选节面板**。
+    ///
+    /// 【为什么不用 CanvasGroup 隐藏整个卡片栏】
+    ///   选节面板挂在卡片栏下面（为了共用同一套锚点坐标）。
+    ///   如果给卡片栏加 CanvasGroup 并设 alpha=0，面板也会跟着消失 ✗
+    ///   所以这里改成：只隐藏"底板 + 每张卡片"这些具体的子物体。
+    ///
+    /// 【为什么用 CanvasGroup 而不是 SetActive】
+    ///   本项目踩过两次坑：SetActive(false) 会让物体上的 Update 停止，
+    ///   而"重新显示"的逻辑往往也写在 Update 里 → 死锁，永远回不来。
+    ///   这里给每个卡片单独挂 CanvasGroup，物体保持激活、逻辑照跑 ✓
+    /// </summary>
+    public void SetBarVisible(bool v)
+    {
+        // 底板
+        if (barBackground != null)
+        {
+            var bg = barBackground.GetComponent<CanvasGroup>();
+            if (bg == null) bg = barBackground.AddComponent<CanvasGroup>();
+            bg.alpha = v ? 1f : 0f;
+            bg.blocksRaycasts = v;
+        }
+
+        // 每张卡片（跳过选节面板本身）
+        for (int i = 0; i < transform.childCount; i++)
+        {
+            Transform child = transform.GetChild(i);
+            if (child.name == "TurretBuildPanel") continue;   // 面板不受影响
+
+            var cg = child.GetComponent<CanvasGroup>();
+            if (cg == null) cg = child.gameObject.AddComponent<CanvasGroup>();
+            cg.alpha = v ? 1f : 0f;
+            cg.blocksRaycasts = v;
+            cg.interactable = v;
+        }
     }
 
     /// <summary>

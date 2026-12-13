@@ -41,8 +41,46 @@ public class FollowCamera : MonoBehaviour
     [SerializeField] SnakeController target;   // 跟随目标（蛇）。留空则在 Start 自动在场景里找一个
 
     [Header("跟随")]
-    [SerializeField] float pitch = 58f;         // 俯视角（度）；与场景原相机 (0,13,-8) 看向原点的角度一致
+    [SerializeField] float pitch = 45f;         // 俯视角（度）；与场景原相机 (0,13,-8) 看向原点的角度一致
     [SerializeField] float yaw = 0f;            // 水平朝向；MVP 不做环绕，留字段方便以后接 Q/E 旋转
+
+    [Header("第三人称背后视角（chaseYaw）")]
+    // 【为什么加这个开关】
+    //   原来的相机是"高空俯视 + 世界朝向固定（yaw=0 永远朝 +Z 看）"。
+    //   问题是：蛇往任何方向走，画面方向都不变 —— 玩家感觉自己在"看地图"，而不是"在蛇身上"。
+    //   打开后：相机水平朝向 = 蛇头朝向（始终在蛇背后看向前方），沉浸感明显更强。
+    //   【关掉就完全回到旧行为】yaw 固定、pitch 用你调好的值，一行不改。
+    [Tooltip("开启：相机始终在蛇背后看向前方（第三人称）。关闭：保持原来的固定俯视朝向")]
+    [SerializeField] bool chaseBehind = true;
+
+    [Tooltip("背后视角的默认俯角（度）。按截图效果给 14°：接近平视、能看清蛇身与前方道路")]
+    [SerializeField] float chasePitch = 19f;
+
+    [Tooltip("相机朝向跟随蛇转向的平滑时间（秒）。越大越\"懒得转\"，0.25~0.4 比较自然，太小会跟着蛇头抖动")]
+    [SerializeField] float chaseYawSmoothTime = 0.9f;
+
+    [Tooltip("视线抬高：相机看向蛇头前方多远的位置。给正数会让画面更偏\"看前方\"而不是\"盯着蛇头\"")]
+    [SerializeField] float chaseLookAhead = 0f;
+
+    [Tooltip("背后视角的基础距离（世界单位）。截图效果约等于原最近距离 6 + 2 = 8，贴近但不穿模")]
+    [SerializeField] float chaseBaseDistance = 7f;
+
+    [Header("随蛇身长度自动拉远")]
+    // 【为什么要加】蛇越长，身体在画面里占的范围越大；固定距离下长蛇会顶出画面/看不见全身。
+    //   做法：距离 = chaseBaseDistance + 蛇长 × 系数，并夹在 [minDistance, maxDistance] 内。
+    //   "保持同等比例"：系数固定，所以蛇每长一节，镜头就按固定比例后退一点；
+    //   到 autoDistanceMax 就不再退（避免放得太大 / 撑破画面）。
+    [Tooltip("开启：相机距离随蛇身长度自动拉远（保持同等比例）。关闭：只用滚轮距离")]
+    [SerializeField] bool autoDistanceByLength = true;
+
+    [Tooltip("每 1 米蛇身额外拉远多少。0.35 左右比较温和；太大长蛇会退到看不清")]
+    [SerializeField] float distancePerBodyLength = 0.35f;
+
+    [Tooltip("自动拉远的距离上限（世界单位）。到顶就不再后退，避免放得过大")]
+    [SerializeField] float autoDistanceMax = 20f;
+
+    [Tooltip("第三人称时相机相对蛇头的最低高度。防止近水平视角穿进地面（0.8~1.5 合适）")]
+    [SerializeField] float minChaseHeight = 1.2f;
     [SerializeField] float lookHeight = 0.6f;   // 注视点抬高量：让蛇略低于画面中心，视野更偏向前方
     [SerializeField] float smoothTime = 0.15f;  // 位置平滑时间（秒）；越大越“拖”，越小越硬跟
     [SerializeField] float rotateSmoothTime = 0.1f; // 朝向平滑时间常数（秒）
@@ -50,7 +88,7 @@ public class FollowCamera : MonoBehaviour
     [Header("缩放（鼠标滚轮）")]
     [SerializeField] float distance = 14f;      // 当前观察距离（相机到注视点的世界距离）
     [SerializeField] float minDistance = 6f;    // 拉近下限：再近就会穿进蛇身方块里
-    [SerializeField] float maxDistance = 34f;   // 拉远上限：29×29 地图要能拉到这个距离才看得到全图
+    [SerializeField] float maxDistance = 18f;   // 拉远上限：29×29 地图要能拉到这个距离才看得到全图
     [SerializeField] float zoomStep = 2f;       // 滚轮滚一格改变多少距离
     [SerializeField] float zoomSmoothTime = 0.12f; // 缩放平滑时间（秒）
 
@@ -93,7 +131,7 @@ public class FollowCamera : MonoBehaviour
     //   0    = 蛇永远在正中央（相机立即跟随，会出现"贴边蛇还在中央"的硬切）
     //   0.25 = 蛇可以先偏出中心 25% 才推相机（推荐，观感自然）
     //   0.45 = 几乎不推相机，蛇能跑到很偏的位置
-    [Range(0f, 0.5f)][SerializeField] float deadZoneRatio = 0.25f;
+    [Range(0f, 0.5f)][SerializeField] float deadZoneRatio = 0.02f;
 
     [Header("屏幕震动")]
     // 震动衰减时间（秒）：一次震动在这个时间内线性衰减到 0。
@@ -120,18 +158,18 @@ public class FollowCamera : MonoBehaviour
     //   松开后这个偏移平滑回到 0 —— 也回到你现在的默认跟随视角。
     //   所以：跟随目标、边界、死区、缩放、震动全部不受影响，只是"镜头挂的角度"临时偏了。
     [Tooltip("每像素鼠标位移对应多少度水平环绕。0.25 左右较跟手")]
-    [SerializeField] float orbitYawSensitivity = 0.25f;
+    [SerializeField] float orbitYawSensitivity = 0.22f;
     [Tooltip("每像素鼠标位移对应多少度俯仰。0.18 左右，比水平稍钝避免晕")]
-    [SerializeField] float orbitPitchSensitivity = 0.18f;
+    [SerializeField] float orbitPitchSensitivity = 0.21f;
     [Tooltip("俯角下限（度）：越小越接近平视。15° 保证相机始终俯视地面、不会翻上去仰头看天；"
            + "若想连画面上缘都不露出天空，调大到 ≥ 相机垂直 FOV 的一半（默认 FOV 60 → 30°）")]
     [SerializeField] float orbitMinPitch = 15f;
     [Tooltip("俯角上限（度）：越大越接近垂直俯视/钻地。给 85° 保证不会入地")]
-    [SerializeField] float orbitMaxPitch = 85f;
+    [SerializeField] float orbitMaxPitch = 68f;
     [Tooltip("拖动中位置平滑时间（秒）：越小越跟手；0.02 基本紧跟鼠标")]
     [SerializeField] float dragSmoothTime = 0.02f;
     [Tooltip("拖动中朝向平滑时间（秒）：0.03 让镜头紧跟但不瞬移")]
-    [SerializeField] float dragRotateSmoothTime = 0.03f;
+    [SerializeField] float dragRotateSmoothTime = 0.02f;
     [Tooltip("松开右键后，视角回正的平滑时间常数（秒）。0.18 顺滑且不拖沓")]
     [SerializeField] float returnSmoothTime = 0.18f;
 
@@ -154,6 +192,12 @@ public class FollowCamera : MonoBehaviour
     float orbitPitch;             // 当前俯仰偏移（度），右键拖动时累积
     bool rightHeld;               // 右键是否按住（用于区分"拖动中"和"回正中"）
     Vector2 lastMousePos;         // 上一帧鼠标位置：按下时先记录，避免第一帧把"按下前移动的距离"当成一次大跳变
+
+    // —— 第三人称背后视角状态 ——
+    float chaseYaw;               // 平滑后的"蛇背后朝向"（度）；0 表示还没初始化
+    float chaseYawVelocity;       // SmoothDamp 用的速度缓存
+    bool chaseYawInited;          // 是否已初始化（避免第一帧从 0 猛转到真实朝向）
+    float autoDistanceBase;       // 自动拉远的基础距离（进入时取一次，避免滚轮与自动逻辑互相打架）
 
     void OnEnable()
     {
@@ -211,6 +255,16 @@ public class FollowCamera : MonoBehaviour
         ValidateOrbitParams();
 
         currentDistance = Mathf.Clamp(distance, minDistance, maxDistance);
+
+        // 【第三人称：开场就用贴近距离】
+        //   否则会从 Inspector 里的 distance（14）开始，玩家一进场看到的是远景，
+        //   再慢慢被自动拉远逻辑拉近 —— 开场就有一秒"镜头往前冲"的怪异感。
+        if (chaseBehind)
+        {
+            currentDistance = Mathf.Clamp(chaseBaseDistance, minDistance, maxDistance);
+            distance = currentDistance;
+            autoDistanceBase = currentDistance;   // 同时锁住自动拉远的基数
+        }
         distance = currentDistance;
 
         // 没接线时自动找一次：本脚本是后加的，新序列化字段在场景 YAML 里不存在，载入即 null
@@ -234,6 +288,8 @@ public class FollowCamera : MonoBehaviour
 
         ReadZoom();
         ReadOrbitInput();   // 右键拖动：只累积一个"角度偏移"，不动 FocusPoint/边界/死区
+        UpdateChaseYaw();       // 第三人称：算出"蛇背后"的水平朝向（chaseBehind 关闭时直接返回）
+        UpdateAutoDistance();   // 随蛇长自动拉远（autoDistanceByLength 关闭时直接返回）
 
         Vector3 focus = FocusPoint();
         Vector3 desired = focus + OffsetDirection() * currentDistance;
@@ -242,6 +298,21 @@ public class FollowCamera : MonoBehaviour
         // 注意：只是切换时间常数，SmoothDamp 的 velocity 状态不重置，所以切换瞬间不会跳变。
         float posSmoothTime = rightHeld ? dragSmoothTime : smoothTime;
         tr.position = Vector3.SmoothDamp(tr.position, desired, ref positionVelocity, posSmoothTime);
+
+        // 【第三人称的高度保护】
+        //   俯角降到 20° 后，相机几乎贴着地面平视；蛇走到低处/地形起伏时，
+        //   相机会穿到地面以下，画面直接变成"从地底往上看"。
+        //   这里给一个最低高度兜底：只抬 Y，不动 XZ —— 所以不影响跟随手感。
+        if (chaseBehind)
+        {
+            float minY = tr.position.y;
+            Vector3 headPos = target.HeadViewWorldPos;
+            minY = headPos.y + minChaseHeight;
+            if (tr.position.y < minY)
+            {
+                tr.position = new Vector3(tr.position.x, minY, tr.position.z);
+            }
+        }
 
         // 朝向也做平滑：位置被 SmoothDamp 拖慢时，若朝向瞬时对齐会让人感觉相机在“甩头”
         Quaternion desiredRot = Quaternion.LookRotation(focus - tr.position, Vector3.up);
@@ -317,19 +388,19 @@ public class FollowCamera : MonoBehaviour
     {
         // 下限/上限任一失效就恢复成代码默认值；同时保证 min < max。
         if (orbitMinPitch <= 0f) orbitMinPitch = 15f;
-        if (orbitMaxPitch <= 0f) orbitMaxPitch = 85f;
+        if (orbitMaxPitch <= 0f) orbitMaxPitch = 68f;
         if (orbitMinPitch > orbitMaxPitch)
         {
             float t = orbitMinPitch; orbitMinPitch = orbitMaxPitch; orbitMaxPitch = t;
         }
 
         // 灵敏度为 0 时右键拖动完全没反应（同样可能是旧场景还原成 0），给回默认值。
-        if (orbitYawSensitivity <= 0f) orbitYawSensitivity = 0.25f;
-        if (orbitPitchSensitivity <= 0f) orbitPitchSensitivity = 0.18f;
+        if (orbitYawSensitivity <= 0f) orbitYawSensitivity = 0.22f;
+        if (orbitPitchSensitivity <= 0f) orbitPitchSensitivity = 0.21f;
 
         // 时间常数 ≤ 0 会让 Mathf/Exp 除零或平滑失效，拉回安全值。
         if (dragSmoothTime <= 0f) dragSmoothTime = 0.02f;
-        if (dragRotateSmoothTime <= 0f) dragRotateSmoothTime = 0.03f;
+        if (dragRotateSmoothTime <= 0f) dragRotateSmoothTime = 0.02f;
         if (returnSmoothTime <= 0f) returnSmoothTime = 0.18f;
     }
 
@@ -388,9 +459,15 @@ public class FollowCamera : MonoBehaviour
 
             // 关键：夹"默认 pitch + 偏移"，保证不会看天/入地。
             // orbitPitch = Clamp(pitch+orbitPitch, min, max) - pitch  ⇒  绝对角度被限位，默认 pitch 保持不动。
+            //
+            // 【第三人称修正】基准角必须和 OffsetDirection() 里用的一致：
+            //   chaseBehind 打开时基准是 chasePitch（默认 20°），不是 pitch（58°）。
+            //   如果这里仍用 pitch 当基准，20° 会被夹到 [15,85] 的偏移区间之外，
+            //   表现为"右键一拖就猛地跳到 58° 附近" ✗
+            float basePitchForClamp = chaseBehind ? chasePitch : pitch;
             float minP = Mathf.Min(orbitMinPitch, orbitMaxPitch);
             float maxP = Mathf.Max(orbitMinPitch, orbitMaxPitch);
-            orbitPitch = Mathf.Clamp(pitch + orbitPitch, minP, maxP) - pitch;
+            orbitPitch = Mathf.Clamp(basePitchForClamp + orbitPitch, minP, maxP) - basePitchForClamp;
 
             // yaw 不设限（水平 360° 环绕是合理的，也不会看到天/地）；避免数值无限增大即可。
             if (orbitYaw > 360f || orbitYaw < -360f)
@@ -425,6 +502,20 @@ public class FollowCamera : MonoBehaviour
         // 蛇头（+ 抬高）在世界里的位置 —— 这是"相机希望看向"的点
         Vector3 headPoint = target.HeadViewWorldPos + Vector3.up * lookHeight;
 
+        // 【第三人称：看向蛇头前方】
+        //   如果只盯蛇头，蛇会一直在画面正中央偏下，前方道路被挤到画面上缘，看不到"要去哪"。
+        //   把注视点沿前进方向前移 chaseLookAhead，画面自然变成"看向前方"。
+        //   注意这里用的是 MoveDirectionWorld（平滑后的朝向），不是瞬时方向，避免镜头随蛇头抖。
+        if (chaseBehind && chaseLookAhead > 0.01f)
+        {
+            Vector3 fwd = target.MoveDirectionWorld;
+            fwd.y = 0f;
+            if (fwd.sqrMagnitude > 0.0001f)
+            {
+                headPoint += fwd.normalized * chaseLookAhead;
+            }
+        }
+
         if (!clampToMap) return headPoint;
 
         if (grid == null) grid = FindObjectOfType<GridManager>();
@@ -441,6 +532,24 @@ public class FollowCamera : MonoBehaviour
         // ---- 2) 画面在地面上覆盖多大（梯形，远近两侧分开算）----
         float viewHalfW, viewNearZ, viewFarZ;
         MeasureGroundCoverage(out viewHalfW, out viewNearZ, out viewFarZ);
+
+        // ---- 2.5) 第三人称降级：近水平视角下"看到天边"就不夹该方向 ----
+        // 【为什么必须处理】
+        //   chasePitch=20° 时，画面上缘的射线可能几乎与地面平行甚至朝上，
+        //   MeasureGroundCoverage 会返回 99999（表示看到天边）。
+        //   这个值代进 limit 会算出大负数 → 相机被钉死在地图中心，完全无法跟随 ✗
+        //   处理方式：某一方向算不出有效覆盖，就放弃该方向的夹取（允许露一点地图外），
+        //   优先保证"相机跟着蛇走"这个更重要的体验。
+        const float InfinityLike = 9000f;
+        if (chaseBehind)
+        {
+            if (viewFarZ > InfinityLike || viewHalfW > InfinityLike)
+            {
+                // 上边缘看到天边：不夹 Z（上下自由跟随）
+                // 这里直接跳过整个边界夹取，比逐轴判断更安全（近水平视角本就不需要贴边限制）
+                return headPoint;
+            }
+        }
 
         // ---- 3) 相机中心的移动极限 = 地图范围 内缩 画面半径 ----
         // 直觉：画面覆盖范围要整个装进地图里，所以中心最多移动到"地图边界 - 覆盖距离"。
@@ -551,7 +660,13 @@ public class FollowCamera : MonoBehaviour
         //   边界夹取描述的是"画面覆盖多大地面"，属于自动跟随的基础几何，应保持稳定。
         //   若随拖动改用有效角度：俯角被拖小时 farZ 会爆炸式变大 → limit 变负 → 相机被钉死在中心，
         //   拖动反而卡住不动。固定用默认 pitch，右键期间边界行为与你调好的一致，只是镜头角度临时偏了。
-        float pitchRad = Mathf.Clamp(pitch, 1f, 89f) * Mathf.Deg2Rad;
+        //
+        // 【第三人称】这里必须用 chasePitch（20°）而不是 pitch（58°），否则几何完全对不上。
+        //   但 20° 近水平时，画面上缘的射线可能根本打不到地面（看到天边），
+        //   此时 GroundPoint 返回 99999 → limit 变负 → 相机被钉死在中心。
+        //   所以下面加了一道"看到天边就不夹该方向"的降级处理，避免近水平视角下相机卡死。
+        float basePitchGeo = chaseBehind ? chasePitch : pitch;
+        float pitchRad = Mathf.Clamp(basePitchGeo, 1f, 89f) * Mathf.Deg2Rad;
         float s = Mathf.Sin(pitchRad);
         float c = Mathf.Cos(pitchRad);
         float tanHalf = Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad);
@@ -612,8 +727,97 @@ public class FollowCamera : MonoBehaviour
     /// </summary>
     Vector3 OffsetDirection()
     {
-        float effectivePitch = pitch + orbitPitch;
-        float effectiveYaw = yaw + orbitYaw;
+        // 【第三人称】chaseBehind 打开时，水平角用"蛇背后朝向"替代固定的 yaw，
+        // 俯角用 chasePitch 替代 pitch —— 这样相机永远站在蛇的背后看向前方。
+        // 关闭时两个值原样使用，行为与改造前完全一致（可随时回滚）。
+        float baseYaw = chaseBehind ? chaseYaw : yaw;
+        float basePitch = chaseBehind ? chasePitch : pitch;
+
+        float effectivePitch = basePitch + orbitPitch;
+        float effectiveYaw = baseYaw + orbitYaw;
         return Quaternion.Euler(effectivePitch, effectiveYaw, 0f) * Vector3.back;
+    }
+
+    /// <summary>
+    /// 计算"蛇背后"的水平朝向（度），并做平滑。
+    ///
+    /// 【为什么取反 + 180】
+    ///   moveDir 是蛇头的**前进方向**；相机要站在它背后，所以朝向应该是前进方向的反向。
+    ///   Quaternion.LookRotation 里 yaw 的含义是"看向哪个水平方向"，
+    ///   因此 yaw = 前进方向的 atan2 + 180°。
+    ///
+    /// 【为什么要平滑，而且平滑的是"角度"不是"方向向量"】
+    ///   蛇头每帧都在微调朝向，直接用会让镜头持续小幅抖动（晕）。
+    ///   而角度做 Mathf.SmoothDamp 有个坑：359° → 1° 会被当成"转了一大圈"。
+    ///   所以先做 ±180° 归一化求最短转角，再平滑 —— 这样跨 0° 也是走最短路径。
+    /// </summary>
+    void UpdateChaseYaw()
+    {
+        if (!chaseBehind || target == null) return;
+
+        Vector3 dir = target.MoveDirectionWorld;
+        dir.y = 0f;
+        // 蛇刚出生/静止时方向可能是零向量：保持上一帧朝向，别把相机甩到原点
+        if (dir.sqrMagnitude < 0.0001f) return;
+        dir.Normalize();
+
+        // 目标：相机在蛇的**背后**、朝蛇前进的方向看。
+        //
+        // 【为什么直接用 Atan2，不加 180°】
+        //   OffsetDirection() = Euler(pitch, yaw, 0) * Vector3.back，
+        //   yaw=0 时相机位于注视点的 -Z 方向、看向 +Z。
+        //   蛇朝 +Z 前进 → Atan2(0,1)=0° → 相机在 -Z（蛇背后）✓ 方向天然一致。
+        //   （早先误加了 180°，结果相机跑到蛇**前面**反着看——已修正）
+        float targetYaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
+        targetYaw = Mathf.Repeat(targetYaw + 180f, 360f) - 180f;   // 归一到 (-180, 180]
+
+        if (!chaseYawInited)
+        {
+            // 第一帧直接对齐：否则相机会从 0° 慢慢转到真实朝向，开场就是一个大幅甩镜头
+            chaseYaw = targetYaw;
+            chaseYawInited = true;
+            return;
+        }
+
+        // 求最短转角（避免 359°→1° 绕远路）
+        float delta = Mathf.Repeat(targetYaw - chaseYaw + 180f, 360f) - 180f;
+        float smoothTarget = chaseYaw + delta;
+
+        chaseYaw = Mathf.SmoothDamp(chaseYaw, smoothTarget, ref chaseYawVelocity,
+                                    Mathf.Max(0.01f, chaseYawSmoothTime));
+        chaseYaw = Mathf.Repeat(chaseYaw + 180f, 360f) - 180f;
+    }
+
+    /// <summary>
+    /// 根据蛇身长度计算"应该拉多远"，并平滑写入 distance。
+    ///
+    /// 【设计意图（玩家要求）】
+    ///   "视角可以随着蛇身长长一点点往后延伸，但是保持同等比例"——
+    ///   所以是线性：distance = 基础距离 + 蛇长 × 每米系数。
+    ///   "延伸到一定程度就不再延伸，避免撑破"——所以夹一个 autoDistanceMax 上限。
+    ///
+    /// 【为什么用 autoDistanceBase 而不是直接用 distance】
+    ///   distance 会被滚轮改。如果每帧都拿 distance 当基数再加蛇长，
+    ///   滚轮和自动拉远会互相累加，越滚越远（正反馈）。
+    ///   所以进入自动模式时锁一次基数，之后自动拉远只在这个基数上算。
+    /// </summary>
+    void UpdateAutoDistance()
+    {
+        if (!autoDistanceByLength || target == null) return;
+
+        // 【基数取一次并锁住】
+        //   distance 会被滚轮改。如果每帧拿 distance 当基数再加蛇长，
+        //   滚轮和自动拉远会互相累加，越滚越远（正反馈）。
+        //   第三人称用 chaseBaseDistance（8），旧俯视模式用进入时的 distance。
+        if (autoDistanceBase <= 0f)
+        {
+            autoDistanceBase = chaseBehind ? chaseBaseDistance : distance;
+        }
+
+        float bodyLen = target.BodyLengthWorld;
+        float wanted = autoDistanceBase + bodyLen * distancePerBodyLength;
+        // 上限同时受 maxDistance（滚轮上限）和 autoDistanceMax（自动上限）约束
+        float cap = Mathf.Min(maxDistance, Mathf.Max(minDistance, autoDistanceMax));
+        distance = Mathf.Clamp(wanted, minDistance, cap);
     }
 }

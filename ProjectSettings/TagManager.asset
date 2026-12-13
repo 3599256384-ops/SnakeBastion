@@ -35,7 +35,7 @@ TagManager:
   - 
   - 
   - 
-  - 
+  - SnakeStrip
   - IconRender
   m_SortingLayers:
   - name: Default
