@@ -77,16 +77,61 @@ public class AimCursorController : MonoBehaviour
     /// <summary>
     /// 当前应该显示准星吗？
     ///
-    /// 【为什么直接问 TurretSystem.CanShoot，而不是自己再判断一遍】
-    ///   上一版这里自己写了"有炮塔 + 不在 UI 上"的判断，
-    ///   TurretSystem 里又写了一遍 —— 两处逻辑一旦不一致，
-    ///   就会出现"光标是准星但打不出子弹"或"能打但光标是普通箭头" ✗
-    ///   现在两边读同一个属性，**光标形态和能否射击永远一致** ✓
+    /// 【只有"瞄准状态"才显示准星】（玩家明确要求）
+    ///   瞄准状态 = 按住 Shift 驻守，进入炮塔第一视角手动瞄准。
+    ///   其余时候（第三人称、移动中、自动锁敌）都是普通光标：
+    ///     · 移动时炮塔自动打，玩家不需要瞄 → 准星反而误导"我要自己开火"
+    ///     · 鼠标在 UI 上时是在选卡片 → 必须普通光标
+    ///   所以这里统一由 TurretSystem.IsFirstPersonView 决定，
+    ///   和"能不能开火"的判断分开（自动锁敌也会开火，但不该显示准星）。
     /// </summary>
     bool ShouldShowCrosshair()
     {
         if (turrets == null) return false;
-        return turrets.CanShoot;
+
+        // 【第一视角下不再设置系统准星】
+        //   第一视角已经改成 FPS 式：鼠标被锁定隐藏，
+        //   准星由 TurretFirstPersonCamera 在屏幕中心自己画（OnGUI）。
+        //   如果这里再 SetCursor，会和锁定/隐藏打架，还会在中心准星旁边多出一个 ✗
+        //   所以第一视角下这里什么都不做（返回 false → 恢复系统光标）。
+        if (turrets.IsFirstPersonView) return false;
+
+        // 非第一视角（第三人称 / 移动中自动锁敌）→ 一律普通光标
+        // 【为什么不再看 CanShoot】
+        //   移动时自动锁敌也会开火，但玩家没在瞄准；
+        //   显示准星会误导"我要自己打"，所以只要不是瞄准状态就用普通箭头 ✓
+        return false;
+    }
+
+    /// <summary>
+    /// 鼠标是否在可交互的 UI 上（按钮、卡片等）。
+    /// 【为什么用这个而不是 EventSystem.IsPointerOverGameObject】
+    ///   后者对"纯显示"的 HUD（血条、能量条）也会返回 true，
+    ///   导致鼠标移到 HUD 上时光标变回箭头 —— 那是玩家反馈过的问题 ✗
+    ///   这里只认带 Selectable 的可交互元素。
+    /// </summary>
+    static bool IsPointerOverInteractiveUI()
+    {
+        var es = EventSystem.current;
+        if (es == null) return false;
+
+        var data = new PointerEventData(es);
+        data.position = Input.mousePosition;
+
+        var results = new System.Collections.Generic.List<RaycastResult>();
+        es.RaycastAll(data, results);
+
+        for (int i = 0; i < results.Count; i++)
+        {
+            GameObject go = results[i].gameObject;
+            if (go == null) continue;
+
+            // 只检查最上层那一个 UI 元素
+            if (go.GetComponentInParent<UnityEngine.UI.Selectable>(true) != null)
+                return true;
+            break;
+        }
+        return false;
     }
 
     /// <summary>

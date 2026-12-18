@@ -50,6 +50,13 @@ public class TurretSystem : MonoBehaviour
     [SerializeField] float fireRate = 2f;                 // 驻守（全速）时每秒发射几发
     [SerializeField] float movingRateMultiplier = 0.35f;  // 移动状态下的射速倍率
 
+    [Header("自动锁敌（移动中）")]
+    [Tooltip("自动锁敌的范围（世界单位）。敌人进入这个距离才会被自动锁定开火。\n" +
+             "为什么要有范围：没有范围限制的话，敌人一出现在地图边缘就被锁定，\n" +
+             "子弹要飞很远才打到，看起来像「全场自动炮台」，没有战术感。\n" +
+             "建议值：8~14（地图半边长约 29.5）")]
+    [SerializeField] float autoAimRange = 10f;
+
     [Header("火力")]
     // 【射程字段已删除】自动锁敌取消后，"射程"不再是限制条件 ——
     //   子弹朝鼠标方向自由飞，能飞到地图边缘才消失。
@@ -123,97 +130,245 @@ public class TurretSystem : MonoBehaviour
 
     void Update()
     {
-        // ===== 【本版：炮塔跟随鼠标瞄准 + 按住左键连射】（玩家要求）=====
-        //   旧行为：自动找最近敌人 → 自动开火
-        //   新行为：
-        //     · 所有炮塔朝向鼠标指的地面点（不朝敌人）
-        //     · 按住左键才开火，松开就停
-        //     · 子弹朝"炮塔 → 鼠标点"的方向自由飞
+        // ===== 【双模式射击】（玩家要求：打击感 + 后坐力）=====
+        //   模式 A · 移动中：自动锁敌（低射速 ×0.35），玩家不用管，专心开蛇。
+        //   模式 B · 按住 Shift 驻守：进入炮塔第一视角（TurretFirstPersonCamera），
+        //            鼠标瞄准 + 按住左键连射 + 开火后坐力，射速全开 ×1.0。
         //
-        // 【为什么改成手动】自动锁敌让玩家没有参与感，鼠标只是用来点卡片。
-        //   改成瞄准后，鼠标变成"武器"，炮塔是"扳机" ✓
+        // 【为什么这样分】
+        //   移动时玩家在操控蛇，再让他瞄准手忙脚乱；自动锁敌把注意力还给走位。
+        //   驻守时蛇停下来了，玩家腾出手来瞄准 —— 这时候手动瞄准 + 后坐力最带感 ✓
+        //
+        // 【为什么用 snake.IsStationary 判断】
+        //   它就是"按住 Shift 驻守"的状态（输入只在 SnakeController 里读一次）。
+        //   这里只消费状态，不直接读键盘 —— 以后改键位不用动本脚本 ✓
 
         IReadOnlyList<SnakeNode> nodes = snake.Nodes;
+        bool firstPerson = IsFirstPersonMode;   // = 驻守中
 
-        // ---- ① 算出鼠标在地面上的世界坐标 ----
-        bool hasAimPoint = TryGetMouseGroundPoint(out Vector3 aimPoint);
+        if (firstPerson)
+        {
+            // ---------- 模式 B：第一视角手动瞄准 ----------
+            UpdateFirstPersonMode(nodes);
+        }
+        else
+        {
+            // ---------- 模式 A：移动中自动锁敌 ----------
+            UpdateAutoAimMode(nodes);
+        }
+    }
 
-        // ---- ② 每帧更新所有炮塔的朝向（即使不开火也要转）----
-        //   【为什么冷却/不开火时也要更新朝向】炮塔应该"一直跟着鼠标转"，
-        //   而不是开火瞬间才转过去 —— 那看起来像抽搐 ✗
+    /// <summary>
+    /// 当前是否处于"第一视角手动瞄准"模式。
+    ///
+    /// 【条件：按住 Shift（瞄准键）】
+    ///   第一视角只由"是否真的在瞄准"决定：firstPersonCamera.IsAiming。
+    ///   注意不要用 snake.IsStationary 判断 —— 驻守状态也可能来自其他来源，
+    ///   而"瞄准"是更具体的动作（按住 Shift 才进入）。
+    ///
+    /// 【时序】TurretFirstPersonCamera 标了 [DefaultExecutionOrder(-50)]，
+    ///   它的 Update 先于本脚本执行，所以这里读到的是本帧最新的状态 ✓
+    /// </summary>
+    bool IsFirstPersonMode
+    {
+        get
+        {
+            if (snake == null) return false;
+            if (firstPersonCamera == null)
+                firstPersonCamera = FindObjectOfType<TurretFirstPersonCamera>();
+            return firstPersonCamera != null && firstPersonCamera.IsAiming;
+        }
+    }
+
+    // 缓存第一视角相机（场景里可能后于本组件存在）
+    TurretFirstPersonCamera firstPersonCamera;
+
+    /// <summary>
+    /// 【模式 A】移动中：自动锁敌，自动开火（低射速）。
+    ///
+    /// 【为什么自动锁敌】
+    ///   移动时玩家的注意力在"开蛇走位"，再要求他瞄准会手忙脚乱。
+    ///   自动锁敌把开火交给系统，玩家专心躲敌人、围堵、吃球 ✓
+    ///
+    /// 【射速】CurrentFireRate() 在移动时自动乘 movingRateMultiplier（0.35），
+    ///   所以自动锁敌是"低射速"的，不会破坏平衡。
+    ///
+    /// 【目标选择】最近的活敌人（世界坐标距离）。
+    ///   没目标就不开火；目标死了下一帧重新选。
+    /// </summary>
+    void UpdateAutoAimMode(IReadOnlyList<SnakeNode> nodes)
+    {
+        // ---- ① 所有炮塔各自结算冷却（始终走，保证松手/切模式后能立刻开火）----
+        for (int i = 1; i < nodes.Count - 1; i++)
+        {
+            SnakeNode node = nodes[i];
+            if (node.type != SnakeNodeType.Tower) continue;
+            if (node.fireCooldown > 0f) node.fireCooldown -= Time.deltaTime;
+        }
+
+        // ---- ② 每座炮塔找最近的敌人并转过去 ----
+        float rate = CurrentFireRate();
+        float interval = rate > 0f ? 1f / rate : float.MaxValue;
+
         for (int i = 1; i < nodes.Count - 1; i++)
         {
             SnakeNode node = nodes[i];
             if (node.type != SnakeNodeType.Tower) continue;
 
-            if (!hasAimPoint)
+            Vector3 towerPos = node.view != null ? node.view.transform.position : transform.position;
+
+            // 找最近的活敌人
+            EnemyAI target = FindNearestEnemy(towerPos, out float targetDist);
+            if (target == null)
             {
                 node.hasAim = false;
                 continue;
             }
 
-            Vector3 towerPos = node.view != null ? node.view.transform.position : transform.position;
-            Vector3 to = aimPoint - towerPos;
+            Vector3 to = target.transform.position - towerPos;
             to.y = 0f;
-
             node.hasAim = to.sqrMagnitude > 0.000001f;
-            if (node.hasAim) node.aimDir = to.normalized;
+            if (!node.hasAim) continue;
+            node.aimDir = to.normalized;
+
+            // 冷却到了就自动开火
+            if (node.fireCooldown <= 0f)
+            {
+                node.fireCooldown = interval;
+                Fire(node, i, node.aimDir);
+            }
         }
+    }
 
-        // ---- ③ 开火条件：统一读 CanShoot（和光标形态用的是同一个判据）----
-        //   【为什么不再分别判断"按左键/在UI上"】
-        //   那样会出现"光标是准星但打不出子弹"的不一致 ✗
-        //   现在 CanShoot 和 AimCursorController 读同一个属性，两者永远同步 ✓
-        bool canShoot = CanShoot;
-
-        // 【修复"建造炮塔瞬间会开火"】
-        //   建造是通过左键点击卡片 → 再点蛇身完成的。
-        //   点蛇身那一帧，鼠标仍按着，且此时炮塔已经建好 →
-        //   下一帧 CanShoot 变 true，就顺带打出一发 ✗
-        //   【修法】建造/退出编辑的那一帧请求"屏蔽开火"，
-        //   并且持续到鼠标松开为止（见 suppressFireUntilMouseUp）。
-        if (suppressFireUntilMouseUp)
-        {
-            if (!Input.GetMouseButton(0)) suppressFireUntilMouseUp = false;  // 松开了，恢复
-            canShoot = false;
-        }
-
-        if (!canShoot) return;
-        if (!Input.GetMouseButton(0)) return;
-
-        // ---- ④ 射速 ----
-        float rate = CurrentFireRate();
-        if (rate <= 0f) return;
-        float interval = 1f / rate;
-
-        // ---- ⑤ 所有炮塔各自结算冷却并开火 ----
-        //   【冷却始终在走】无论能不能开火都推进冷却，
-        //   这样"松手一会儿再按下去"能立刻打出第一发（而不是还要等一个间隔）✓
+    /// <summary>
+    /// 【模式 B】第一视角：鼠标瞄准 + 按住左键连射 + 开火后坐力。
+    ///
+    /// 【和旧版手动瞄准的区别】
+    ///   旧版是"第三人称下所有炮塔跟着鼠标转，按住左键所有炮塔一起开火"。
+    ///   现在切到第一视角后：
+    ///     · 只有"当前视角那座炮塔"开火（其他炮塔由自动锁敌逻辑照常打）
+    ///     · 每发子弹都会触发后坐力（镜头抬一下 + 抖一下）
+    ///     · 玩家看到的是炮口视角，更有"我在操作炮塔"的感觉 ✓
+    /// </summary>
+    void UpdateFirstPersonMode(IReadOnlyList<SnakeNode> nodes)
+    {
+        // ---- ① 冷却始终走（所有炮塔）----
         for (int i = 1; i < nodes.Count - 1; i++)
         {
+            SnakeNode n = nodes[i];
+            if (n.type != SnakeNodeType.Tower) continue;
+            if (n.fireCooldown > 0f) n.fireCooldown -= Time.deltaTime;
+        }
+
+        // ---- ② 先让"非视角炮塔"继续自动锁敌 ----
+        // 【为什么要保留自动锁敌】驻守时玩家只操作"视角那座炮塔"，
+        //   其他炮塔如果停火，等于驻守反而变弱，破坏了「驻守 = 全速输出」的设计 ✗
+        //   所以：视角炮塔手动（带后坐力），其余炮塔照常自动打 ✓
+        int focusIndex = firstPersonCamera != null ? firstPersonCamera.FocusTowerIndex : -1;
+
+        for (int i = 1; i < nodes.Count - 1; i++)
+        {
+            if (i == focusIndex) continue;   // 视角炮塔下面单独处理
             SnakeNode node = nodes[i];
             if (node.type != SnakeNodeType.Tower) continue;
 
-            if (node.fireCooldown > 0f)
+            Vector3 towerPos = node.view != null ? node.view.transform.position : transform.position;
+            EnemyAI target = FindNearestEnemy(towerPos, out float dist);
+            if (target == null)
             {
-                node.fireCooldown -= Time.deltaTime;
+                node.hasAim = false;
+                continue;
+            }
+
+            Vector3 to = target.transform.position - towerPos;
+            to.y = 0f;
+            node.hasAim = to.sqrMagnitude > 0.000001f;
+            if (!node.hasAim) continue;
+            node.aimDir = to.normalized;
+
+            if (node.fireCooldown <= 0f)
+            {
+                node.fireCooldown = 1f / Mathf.Max(0.01f, CurrentFireRate());
+                Fire(node, i, node.aimDir);
             }
         }
 
-        for (int i = 1; i < nodes.Count - 1; i++)
+        // ---- ③ 视角炮塔：使用第一视角相机的瞄准方向 ----
+        // 【为什么不再自己算"鼠标射线 → 地面点"】
+        //   第一视角相机已经用"相对鼠标"算出 yaw/pitch，
+        //   并把"屏幕中心射线 → 地面点 → 炮塔方向"算好了（AimDirectionWorld）。
+        //   这里直接读它，避免两处各算一遍、也彻底断开了"相机 ↔ 鼠标射线"的反馈回路 ✓
+        if (focusIndex < 0) return;
+        if (firstPersonCamera == null) return;
+
+        SnakeNode focusNode = nodes[focusIndex];
+        Vector3 dir = firstPersonCamera.AimDirectionWorld;
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 0.0001f) return;
+
+        focusNode.hasAim = true;
+        focusNode.aimDir = dir.normalized;
+
+        // 开火条件：按住左键 + 不在 UI 上
+        if (suppressFireUntilMouseUp)
         {
-            SnakeNode node = nodes[i];
-            if (node.type != SnakeNodeType.Tower) continue;
-            if (node.fireCooldown > 0f) continue;
-
-            Vector3 towerPos = node.view != null ? node.view.transform.position : transform.position;
-            Vector3 dir = aimPoint - towerPos;
-            dir.y = 0f;
-            if (dir.sqrMagnitude < 0.0001f) continue;
-
-            node.fireCooldown = interval;
-            Fire(node, i, dir.normalized);
+            if (!Input.GetMouseButton(0)) suppressFireUntilMouseUp = false;
+            return;
         }
+        if (!Input.GetMouseButton(0)) return;
+        if (IsPointerOverInteractiveUI()) return;
+
+        if (focusNode.fireCooldown > 0f) return;
+
+        float rate = CurrentFireRate();
+        if (rate <= 0f) return;
+
+        focusNode.fireCooldown = 1f / rate;
+        Fire(focusNode, focusIndex, focusNode.aimDir);
+
+        // ---- ④ 后坐力：每发都抬镜头 ----
+        if (firstPersonCamera != null) firstPersonCamera.ApplyRecoil();
+    }
+
+    /// <summary>
+    /// 找离给定位置最近、且在"自动锁敌范围"内的活敌人。
+    /// 【为什么加范围限制】（玩家反馈）
+    ///   原来的自动锁敌没有距离限制，敌人一从地图边缘出现就会被锁定开火 ——
+    ///   子弹要飞很远才打到，而且看起来像"全场自动炮台"，没有战术感。
+    ///   加上 autoAimRange 之后：敌人进入炮塔附近才被锁，
+    ///   玩家可以靠走位把敌人放进射程、或者驻守时手动打远处目标 ✓
+    /// </summary>
+    EnemyAI FindNearestEnemy(Vector3 from, out float distance)
+    {
+        distance = float.MaxValue;
+        EnemyAI best = null;
+
+        // 自动锁敌范围（平方，避免开方）
+        float range = Mathf.Max(0.1f, autoAimRange);
+        float rangeSqr = range * range;
+
+        var all = EnemyAI.Active;
+        for (int i = 0; i < all.Count; i++)
+        {
+            EnemyAI e = all[i];
+            if (e == null || e.IsDead) continue;
+
+            Vector3 ep = e.transform.position;
+            float dx = ep.x - from.x;
+            float dz = ep.z - from.z;
+            float d2 = dx * dx + dz * dz;
+
+            // 【近范围才锁】超出 autoAimRange 的敌人不参与自动锁敌
+            if (d2 > rangeSqr) continue;
+
+            if (d2 < distance)
+            {
+                distance = d2;
+                best = e;
+            }
+        }
+        if (best != null) distance = Mathf.Sqrt(distance);
+        return best;
     }
 
     // ===== 【建造后屏蔽开火】（玩家反馈：建造瞬间会开火一下）=====
@@ -351,29 +506,6 @@ public class TurretSystem : MonoBehaviour
     }
 
     /// <summary>
-    /// 当前是否处于"可射击"状态。
-    /// 【为什么要单独抽出来，并且作为唯一的开火判据】
-    ///   原来开火判断散在两处（按左键 + 不在 UI 上），AimCursorController 又有自己的判断，
-    ///   两边逻辑一旦不一致就会出现"光标是准星但打不出子弹"这种别扭情况 ✗
-    ///   现在两边都读这一个属性，**光标形态和能否射击永远一致** ✓
-    ///
-    /// 【两个条件】
-    ///   ① 蛇身上至少有一座炮塔（没炮塔时瞄准没有意义）
-    ///   ② 鼠标不在**可交互的 UI** 上（在卡片栏是"选卡"，不是"射击"）
-    /// </summary>
-    public bool CanShoot
-    {
-        get
-        {
-            if (snake == null) return false;
-            if (!HasAnyTurret()) return false;
-            if (IsPointerOverInteractiveUI()) return false;
-
-            return true;
-        }
-    }
-
-    /// <summary>
     /// 鼠标是否在**可交互**的 UI 上（按钮、卡片、输入框等）。
     ///
     /// 【为什么不能用 EventSystem.IsPointerOverGameObject()】
@@ -417,6 +549,24 @@ public class TurretSystem : MonoBehaviour
         }
 
         return false;
+    }
+
+    /// <summary>蛇身上是否至少有一座炮塔（公开给第一视角相机用）。</summary>
+    public bool HasAnyTurretPublic => HasAnyTurret();
+
+    /// <summary>
+    /// 当前是否处于"炮塔第一视角"（公开给准星控制器用）。
+    /// 【判断条件】真正的瞄准状态 = firstPersonCamera.IsAiming（按住 Shift 时）。
+    /// </summary>
+    public bool IsFirstPersonView
+    {
+        get
+        {
+            if (snake == null) return false;
+            if (firstPersonCamera == null)
+                firstPersonCamera = FindObjectOfType<TurretFirstPersonCamera>();
+            return firstPersonCamera != null && firstPersonCamera.IsAiming;
+        }
     }
 
     /// <summary>蛇身上是否至少有一座炮塔。</summary>

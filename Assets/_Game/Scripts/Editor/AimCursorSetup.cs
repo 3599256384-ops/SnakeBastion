@@ -61,8 +61,9 @@ public static class AimCursorSetup
 
         Debug.Log($"【瞄准光标】完成 ✓\n" +
                   $"  · 挂到：{host.name}\n" +
-                  "  · 行为：有炮塔且鼠标不在 UI 上时显示橙红圆环准星；其余时候恢复普通光标\n" +
-                  "  · 准星和能否开火用同一个判断（TurretSystem.CanShoot），不会再出现不一致\n" +
+                  "  · 行为：瞄准状态（按住 Shift 的炮塔第一视角）时显示橙红圆环准星；\n" +
+                  "         其余时候（第三人称 / 移动中自动锁敌 / 鼠标在 UI 上）恢复普通光标\n" +
+                  "  · 判断依据：TurretSystem.IsFirstPersonView（瞄准状态）\n" +
                   "⚠️ 记得 Ctrl+S 保存场景！");
     }
 }

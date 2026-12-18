@@ -831,6 +831,8 @@ public class SnakeController : MonoBehaviour
         //   （旧逻辑把两者绑在 canMove 上，眩晕时按键完全无反应，正是卡死感的一部分）
         // 【后退优先级更高】knockbackRemaining > 0 时禁止前进，
         //   否则撞地形时眩晕(0.2s) 比后退(0.25s) 先结束，会出现"同时前进+后退"互相抵消 ✗
+        // 【前进条件：已开始游戏 且 没按住驻守键】
+        //   （蛇是自动前进的，玩家只能转向 —— 按住 A/D 转向，松开就直行）
         bool inputActive = (gameStarted || !waitForFirstInput) && !stationary;
         // 【甩尾期间原地不动】甩尾是"站定甩身体"的技能，边跑边甩会很怪，
         //   而且扇形判定以蛇头为圆心 —— 蛇头乱跑会让判定区域跟着漂移 ✗
@@ -2350,6 +2352,32 @@ public class SnakeController : MonoBehaviour
         // 兜底：没有炮台模型（比如没配 prefab）时用节点位置
         if (index >= 0 && index < nodes.Count) return nodes[index].viewWorldPos;
         return transform.position;
+    }
+
+    /// <summary>
+    /// 取第 index 个节点对应炮台模型的**世界空间包围盒**。
+    /// 【给谁用】第一视角进入时的"鼠标悬停选炮塔"：用射线与包围盒求交判断"鼠标是不是指在这座炮塔上"。
+    /// 【为什么不在相机脚本里直接 GetComponentInChildren】turretViews 是私有的，
+    ///   由蛇统一提供查询入口，和 GetTurretMuzzle 一样保持封装 ✓
+    /// </summary>
+    public bool TryGetTurretBounds(int index, out Bounds bounds)
+    {
+        bounds = default;
+        if (index < 0 || index >= turretViews.Count) return false;
+
+        GameObject go = turretViews[index];
+        if (go == null) return false;
+
+        // 用 GetAllRenderers 而不是 GetComponent——炮塔是 prefab 实例，模型在子物体里
+        Renderer[] renderers = go.GetComponentsInChildren<Renderer>(true);
+        if (renderers == null || renderers.Length == 0) return false;
+
+        bounds = renderers[0].bounds;
+        for (int i = 1; i < renderers.Length; i++)
+        {
+            bounds.Encapsulate(renderers[i].bounds);
+        }
+        return true;
     }
 
     /// <summary>
